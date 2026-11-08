@@ -1,5 +1,25 @@
 # Migration notes
 
+## QUEER 1.6.2 Generator k-path labels and a chosen path
+
+wannier90 keeps only alphanumeric k-point labels, so a model's
+`wannier90_band.labelinfo.dat` reads `K2` where the DFT path it was copied from says
+`K'/2` (and `K/2`). The Generator now sends that run's own labels as the
+`display_labels` context parameter. A path that is not the user's carries them as
+`display_labels` when each one filters to the label shown (or to nothing, a label the
+.win writer replaced), and the plots draw them. The results' `tick_labels` stay the
+filtered ones, which parity compares; `display_labels` is never a parity difference.
+
+A `kpath` with `"source": "user"` (a path chosen in the Generator's wizard) is now the
+plotted path even when the model has its own labelled samples, which still validate
+the model against `wannier90_band.dat`.
+
+The quantum-geometry comparator accepts the Generator's PythTB core `f2a8330f…`, which
+changes nothing in quantum-geometry code. It also accepts the kernel the Generator has
+staged since 2026-10-28 (`qgeom_sha256` `20586ac3…`), which only drops the unused `kcart`
+and `B_G_S`. With 1.6.0 and 1.6.1 those runs were `not_comparable`; compare them again.
+No values change, and the algorithm identity stays `1.6.0-histogram-rows-v1`.
+
 ## QUEER 1.6.1 Generator driver environment
 
 The Generator's PythTB driver records `provenance.numeric_environment` from core
