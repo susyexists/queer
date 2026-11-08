@@ -158,6 +158,9 @@ DEFAULT_PARAMS: Dict[str, Any] = {
     "spinors": None,
     "structure": None,
     "kpath": None,
+    # The reference band run's own labels (the model's went through wannier90's
+    # filter): drawn in the plots when they line up with the path's.
+    "display_labels": None,
     "source_wannier_job_id": None,
     "reference_band_job_id": None,
     # Model build and validation.
@@ -233,6 +236,7 @@ CONTEXT_PARAM_KEYS: Tuple[str, ...] = (
     "spinors",
     "structure",
     "kpath",
+    "display_labels",
     "source_wannier_job_id",
     "reference_band_job_id",
     "wannier_omega_I_A2",
@@ -522,6 +526,37 @@ def sanitized_win(win: Dict[str, Any]) -> str:
             )
         lines.append("end kpoint_path")
     return "\n".join(lines) + "\n"
+
+
+_LABEL_PUNCTUATION = re.compile(r"[^A-Za-z0-9_]")
+
+
+def _display_labels_for(shown: Any, raw: Any) -> Optional[List[str]]:
+    """``raw`` (the reference band run's own labels) laid out like ``shown``
+    (the path's, through wannier90's filter) when each raw label filters to the
+    one shown (or to nothing, a placeholder's case), else None. A composite
+    ``X|M`` is matched part by part. The backend's ``utils/band_labels.py``
+    keeps the same rule; this module is staged alone."""
+    if not isinstance(shown, (list, tuple)) or not isinstance(raw, (list, tuple)):
+        return None
+
+    def filtered(label: Any) -> str:
+        return _LABEL_PUNCTUATION.sub("", str(label or "").strip()).upper()
+
+    shown_parts = [str(label).split("|") for label in shown]
+    raw_flat = [part for label in raw for part in str(label).split("|")]
+    if not shown_parts or sum(len(parts) for parts in shown_parts) != len(raw_flat):
+        return None
+    out: List[str] = []
+    index = 0
+    for parts in shown_parts:
+        mine = raw_flat[index : index + len(parts)]
+        index += len(parts)
+        for m, p in zip(mine, parts):
+            if filtered(m) not in (filtered(p), ""):
+                return None
+        out.append("|".join(m.strip() for m in mine))
+    return out
 
 
 def parse_labelinfo(text: str) -> Tuple[List[int], List[str]]:
@@ -3379,9 +3414,32 @@ class Context:
         return workers, chunk
 
     def band_path(self) -> Dict[str, Any]:
-        """The k-path: wannier90's own samples, else the resolved path, else the .win path."""
+        """The k-path: one the user chose, else wannier90's own samples, else the
+        resolved path, else the .win path. A path the model's labels came to
+        through wannier90's filter carries ``display_labels`` for the plots when
+        the reference band run's own labels line up with it."""
+        path = self._band_path()
+        if path.get("source") != "user":
+            labels = _display_labels_for(
+                path.get("tick_labels"), self.params.get("display_labels")
+            )
+            if labels:
+                path["display_labels"] = labels
+        return path
+
+    def _band_path(self) -> Dict[str, Any]:
         n_points = int(self.params.get("kpath_points") or 400)
-        if self.reference is not None and self.reference["tick_indices"]:
+        kpath = self.params.get("kpath") or {}
+        user_chosen = (
+            isinstance(kpath, dict)
+            and kpath.get("source") == "user"
+            and bool(kpath.get("segments"))
+        )
+        if (
+            not user_chosen
+            and self.reference is not None
+            and self.reference["tick_indices"]
+        ):
             ticks = self.reference["tick_indices"]
             return {
                 "kpoints": self.reference["kpoints"],
@@ -3390,7 +3448,6 @@ class Context:
                 "break_indices": path_breaks(self.reference["kpoints"], ticks),
                 "source": "wannier90_band_kpt",
             }
-        kpath = self.params.get("kpath") or {}
         segments = kpath.get("segments") if isinstance(kpath, dict) else None
         source = (kpath.get("source") if isinstance(kpath, dict) else None) or "params"
         if not segments and self.win.get("kpoint_path"):
@@ -3499,7 +3556,13 @@ class Context:
         self, path: Dict[str, Any], dist: np.ndarray
     ) -> Tuple[List[float], List[str]]:
         pos, lab = [], []
-        for t, l in zip(path["tick_indices"], path["tick_labels"]):
+        shown = path.get("display_labels")
+        names = (
+            shown
+            if isinstance(shown, list) and len(shown) == len(path["tick_labels"])
+            else path["tick_labels"]
+        )
+        for t, l in zip(path["tick_indices"], names):
             x = float(dist[min(t, len(dist) - 1)])
             label = "Γ" if l.upper() in ("G", "GAMMA", "\\GAMMA") else l
             if pos and abs(pos[-1] - x) < 1e-9:

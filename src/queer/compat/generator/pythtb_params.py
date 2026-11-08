@@ -52,6 +52,9 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "spinors": None,
         "structure": None,
         "kpath": None,
+        # The reference band run's own k-path labels (the model's went through
+        # wannier90's filter): drawn in the plots when they line up with the path.
+        "display_labels": None,
         "source_wannier_job_id": None,
         "reference_band_job_id": None,
         "wannier_omega_I_A2": None,
@@ -131,6 +134,7 @@ CONTEXT_PARAM_KEYS: tuple[str, ...] = (
     "spinors",
     "structure",
     "kpath",
+    "display_labels",
     "source_wannier_job_id",
     "reference_band_job_id",
     "wannier_omega_I_A2",
@@ -452,6 +456,10 @@ def _special(key: str, value: Any) -> Any:
         return dict(value)
     if key == "kpath":
         return _segments(value)
+    if key == "display_labels":
+        if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+            raise ValueError("expected a list of labels")
+        return list(value)
     if key == "periodic_dirs":
         if not isinstance(value, (list, tuple)):
             raise ValueError("expected a list of lattice axes")

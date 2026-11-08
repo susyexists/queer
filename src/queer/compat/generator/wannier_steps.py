@@ -74,6 +74,7 @@ from .estimators import (
     unwrap_centres,
 )
 from .memory import ParallelPlanner, model_fixed_bytes
+from .plots import display_labels_for
 from .pythtb_params import WannierStepParameters
 from .results import (
     APPROXIMATION_NOTE,
@@ -610,14 +611,30 @@ class WannierStepContext:
         return self.planner.plan(stage, per_k_matrices, n_items, n_orb=size, fixed_bytes=fixed, chunk=chunk)
 
     def band_path(self) -> dict[str, Any]:
-        """The k-path: wannier90's own samples when labelled, else the resolved path, else the .win path.
+        """The k-path: one the user chose, else wannier90's own samples when
+        labelled, else the resolved path, else the .win path.
 
         A path for a 2D model has its vacuum components zeroed. Returns
         ``kpoints``, ``tick_indices``, ``tick_labels``, ``break_indices`` and
-        ``source``; ``queer_bad_params`` when no path is known.
+        ``source``; ``queer_bad_params`` when no path is known. A path that is
+        not the user's carries ``display_labels`` for the plots when the
+        reference band run's own labels (the ``display_labels`` parameter) line
+        up with its ticks (:func:`.plots.display_labels_for`).
         """
+        path = self._band_path()
+        if path.get("source") != "user":
+            labels = display_labels_for(path.get("tick_labels"), self.params.get("display_labels"))
+            if labels:
+                path["display_labels"] = labels
+        return path
+
+    def _band_path(self) -> dict[str, Any]:
         n_points = int(self.params.driver_value("kpath_points", 400))
-        if self.reference is not None and self.reference["tick_indices"]:
+        kpath = self.params.get("kpath") or {}
+        user_chosen = (
+            isinstance(kpath, Mapping) and kpath.get("source") == "user" and bool(kpath.get("segments"))
+        )
+        if not user_chosen and self.reference is not None and self.reference["tick_indices"]:
             ticks = self.reference["tick_indices"]
             kpoints = self.reference["kpoints"]
             return {
@@ -627,7 +644,6 @@ class WannierStepContext:
                 "break_indices": band_path_breaks(kpoints, ticks),
                 "source": "wannier90_band_kpt",
             }
-        kpath = self.params.get("kpath") or {}
         segments = kpath.get("segments") if isinstance(kpath, Mapping) else None
         source = (kpath.get("source") if isinstance(kpath, Mapping) else None) or "params"
         if not segments and self.win.kpoint_path:

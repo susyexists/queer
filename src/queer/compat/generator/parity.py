@@ -201,9 +201,17 @@ DISTANCE_BLOCK = 1 << 20
 
 # What reading a document of an unexpected shape raises.
 MALFORMED = (KeyError, IndexError, TypeError, ValueError, AttributeError)
-# Parameters that change how a run executes, never its result.
+# Parameters that change how a run executes or how its plots are labelled,
+# never its result.
 EXECUTION_PARAMS = frozenset(
-    {"workers", "chunk_size", "time_budget_s", "qgeom_time_stop", "qgeom_replay_vertices"}
+    {
+        "workers",
+        "chunk_size",
+        "time_budget_s",
+        "qgeom_time_stop",
+        "qgeom_replay_vertices",
+        "display_labels",
+    }
 )
 # Model keys that name the producer or are recorded by one producer only.
 PRODUCER_MODEL_KEYS = frozenset(

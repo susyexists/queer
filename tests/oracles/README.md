@@ -8,11 +8,14 @@ mypy skip them, and they are not part of the installed package.
 
 | File | Generator source | SHA-256 |
 |---|---|---|
-| `generator_pythtb_core.py` | `generator-backend/engines/pythtb_core.py` | `497beb4c22142a6b34a5759469d5036b8cf7508eb217fc95e929ef9abfe0587c` |
+| `generator_pythtb_core.py` | `generator-backend/engines/pythtb_core.py` | `f2a8330f1e0863088d763025202ad86a71b8df4ec3ef0a8fed477a3e2add2384` |
 | `generator_pythtb_qgeom.py` | `generator-backend/engines/pythtb_qgeom.py` | `4fb51a38691931f2b687d731619a21ae2caa094b1dd4681d1d97073041f23ee3` |
 
-- **Source.** `generator_pythtb_core.py`: copied on 2026-10-19 from generator-backend
-  branch `feat/queer-r2` at commit `b49118b`, which records the driver's numeric
+- **Source.** `generator_pythtb_core.py`: copied on 2026-11-08 from generator-backend
+  branch `feat/round13-backend` at commit `dc9b3d0`, which draws a path the user chose
+  and the reference band run's own k-path labels (`display_labels`) on top of core
+  `497beb4c…` (copied on 2026-10-19 from branch `feat/queer-r2` at commit `b49118b`,
+  which records the driver's numeric
   environment (`provenance.numeric_environment`, QUEER's record field for field) on
   top of core `0efcc4b3…` (`c59f3b68cbc40a6eee8634de894bbe0593bfea8a`, rebased as
   `8b48e93`: edge crossings as a weighted spectral flow of half-ribbon weight across the bulk gap,
@@ -23,7 +26,7 @@ mypy skip them, and they are not part of the installed package.
   its Chern number on the Berry-phase step alone, core `dbdf34d1…` at `56b1254` took
   the gap from the ribbon's own bulk-like levels, core `93167386…` at `d055065`
   counted by rank continuity, core `56fda912…` from `dcdc104` through `c1c973b` on
-  `main` by nearest energy). `generator_pythtb_qgeom.py`:
+  `main` by nearest energy)). `generator_pythtb_qgeom.py`:
   copied on 2026-10-15 from `origin/main` at commit
   `a2168e9b6d8b050418f7a860f7b74687088063a5`, unchanged through `c59f3b6`.
 - **License.** The owner of the Generator publishes these two files under the MIT
