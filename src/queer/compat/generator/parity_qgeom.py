@@ -10,8 +10,9 @@ the documents' own print format, a fixed relative tolerance on a quantity's valu
 or a bound derived from it, and a scale taken from compared values can only grow
 when those values differ, which fails them.
 
-**Producer.** A PythTB reference must come from the vendored kernel
-(``provenance.qgeom_sha256`` 4fb51a38…) and a core whose quantum-geometry code is
+**Producer.** A PythTB reference must come from a kernel whose code is the vendored
+one (:data:`QGEOM_KERNELS`: ``provenance.qgeom_sha256`` 4fb51a38…, or 20586ac3…,
+the same kernel without two unused names) and a core whose quantum-geometry code is
 the vendored one (:data:`QGEOM_CORES`, 56fda912… to f2a8330f…); any other revision
 is ``not_comparable``.
 
@@ -115,6 +116,14 @@ from .results import WARN_DFT_EIG_UNREADABLE, WARN_DFT_FROZEN_MISMATCH, WARN_QGE
 
 # The vendored kernel and the driver cores whose quantum-geometry code is the vendored one.
 QGEOM_KERNEL_SHA256 = "4fb51a38691931f2b687d731619a21ae2caa094b1dd4681d1d97073041f23ee3"
+# The Generator's kernel since its commit 62e4f9b differs from the vendored one only by
+# dropping the unused ``kcart`` and ``B_G_S``, so its runs are the same producer.
+QGEOM_KERNELS = frozenset(
+    {
+        QGEOM_KERNEL_SHA256,
+        "20586ac3d6c4d9892e7f1e6f8d18496b65dac908d1d67056949d99ae0722f690",
+    }
+)
 QGEOM_CORES = frozenset(
     {
         "56fda912ba570e2293b3a9b4bf20d11038c64efa5d2f192c8ac03c615034e215",
@@ -298,7 +307,7 @@ class QgeomComparison(_Comparison):
                 continue
             provenance = run.document.get("provenance") or {}
             kernel, core = provenance.get("qgeom_sha256"), provenance.get("core_sha256")
-            if kernel != QGEOM_KERNEL_SHA256:
+            if kernel not in QGEOM_KERNELS:
                 problems.append(f"{run.role} kernel qgeom_sha256 {str(kernel)[:12]}… is not the vendored one")
             elif core not in QGEOM_CORES:
                 problems.append(f"{run.role} core {str(core)[:12]}… has another quantum-geometry driver")

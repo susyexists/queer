@@ -28,7 +28,11 @@ mypy skip them, and they are not part of the installed package.
   counted by rank continuity, core `56fda912…` from `dcdc104` through `c1c973b` on
   `main` by nearest energy)). `generator_pythtb_qgeom.py`:
   copied on 2026-10-15 from `origin/main` at commit
-  `a2168e9b6d8b050418f7a860f7b74687088063a5`, unchanged through `c59f3b6`.
+  `a2168e9b6d8b050418f7a860f7b74687088063a5`, unchanged through `c59f3b6`. The
+  Generator's commit `62e4f9b` (2026-10-28) later deleted the unused `kcart` and
+  `B_G_S` from it (`20586ac3…`). The copy keeps them, because
+  `tests/numerical/test_qgeom_ports.py` checks QUEER's port against `kcart`, and the
+  comparator accepts both kernels (`QGEOM_KERNELS`).
 - **License.** The owner of the Generator publishes these two files under the MIT
   License, the terms of QUEER's own `LICENSE`, for use as test oracles.
 - **Loading.** `tests/conftest.py` imports each file by path with

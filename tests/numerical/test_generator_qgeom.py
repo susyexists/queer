@@ -607,6 +607,21 @@ def test_an_unknown_producer_revision_is_not_comparable(metal, tmp_path):
     assert compare("QUEER_QGEOM", older, candidate)["verdict"] == NOT_COMPARABLE
 
 
+def test_the_generators_kernel_without_its_unused_names_is_the_same_producer(metal, tmp_path):
+    reference, candidate = metal
+    current = copy(reference, tmp_path / "current")
+    edit(
+        current,
+        lambda document: document["provenance"].update(
+            qgeom_sha256="20586ac3d6c4d9892e7f1e6f8d18496b65dac908d1d67056949d99ae0722f690"
+        ),
+        "pythtb_results.json",
+    )
+    report = compare("QUEER_QGEOM", current, candidate)
+    assert preconditions(report)["qgeom_producer"]["ok"]
+    assert report["verdict"] == compare("QUEER_QGEOM", reference, candidate)["verdict"]
+
+
 def test_another_derived_decision_is_not_comparable(metal, tmp_path):
     reference, candidate = candidate_copy(metal, tmp_path)
     edit(candidate, lambda document: document["qgeom"]["window"].update(bands=[0, 3]))

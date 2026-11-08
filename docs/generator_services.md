@@ -722,8 +722,9 @@ the comparator decides a mesh difference by the runs' numeric environments (belo
 parameters, E_F; derived decisions: the position level, the band window, the
 occupied count and its source, the occupied manifold's applicability):
 
-- *producer*: a PythTB reference must come from the vendored kernel (4fb51a38…) and a
-  core whose quantum-geometry code is the vendored one (56fda912… to 497beb4c…);
+- *producer*: a PythTB reference must come from the vendored kernel (4fb51a38…, or
+  20586ac3…, the same kernel without the unused `kcart` and `B_G_S`) and a core whose
+  quantum-geometry code is the vendored one (56fda912… to f2a8330f…);
 - *stop rule*: a reference stopped on its vertex budget, the depth limit or not at all
   is deterministic and the candidate must not have stopped on its own time budget; a
   reference stopped on its time budget needs a candidate replayed at its vertex
