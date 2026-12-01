@@ -1,5 +1,41 @@
 # Migration notes
 
+## QUEER 1.7.0 Generator fillings from the electron count, and the Landau-Zener Hall step
+
+The Generator's PythTB driver moved its occupation rules into their own module
+(`pythtb_occupation`, vendored with the new core `b3d03bd6…`), and
+`queer.compat.generator.occupation` is their port. Every Wannier step changes in the
+same way:
+
+- **The filling.** With the new `nelect` context parameter (NELECT of the WANNIER
+  job's own DFT run), the filled band count is NELECT per band (one electron for a
+  spinor band, two otherwise) less the DFT bands below the model, counted from the
+  staged `.eig` and the `.win`'s `exclude_bands` and `dis_win_min`. It is used when
+  the model holds that many bands below the DFT gap at every clear DFT k-point and its
+  gap is open, before the E_F rule; `occupation_info.electron_count` records it, and a
+  warning says when E_F (a smeared or doped run's) lies in a band at that filling.
+- **The gaps.** Band edges and the smallest direct gap are refined past the sampled
+  mesh; two bands touch below `gap_floor_meV` (default 1 ueV) instead of the old 1 meV
+  skip. `isolation_threshold_meV` is unset by default: any refined open gap isolates
+  the set, with a `small_gap` warning below 5 meV.
+- **Wilson loops.** `wilson_plane(refinement="adaptive")` adds loops only where the
+  Berry phase jumps, so a meV gap's winding converges; TOPOLOGY uses it, an
+  unresolved plane reports `chern` null, and `max_refinements` now defaults to 12.
+- **BERRY** in bands mode winds the same loops and reports `chern_wilson`,
+  `chern_kubo_converged` and `resolving_mesh`; the old `chern_kubo_not_integer`
+  warning is replaced by `chern_kubo_unconverged`, and `fermi` mode says when one
+  mesh cell carries the integral.
+- **QGEOM** takes the charge-neutral filling too.
+
+The parity comparator compares the new record and reads a driver result without
+`provenance.occupation_sha256` under its earlier rule (E_F, sampled edges, doubling):
+those differences are documented, not unexplained. It also accepts the Generator's
+cores `1f6a6301…` and `b3d03bd6…` for QGEOM, which 1.6.2 called `not_comparable`.
+
+`QUEER_LZ_HALL` is a new runner step with no PythTB counterpart: the Landau-Zener
+Hall response (HHH, Eqs. 7-13) of a 2D Wannier model from `queer.finite_field`, with
+its valleys and drive range found from the model (see the services guide).
+
 ## QUEER 1.6.2 Generator k-path labels and a chosen path
 
 wannier90 keeps only alphanumeric k-point labels, so a model's

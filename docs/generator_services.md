@@ -596,6 +596,53 @@ digests equal. `scripts/validation/generate_generator_goldens.py` regenerates th
 with the vendored driver under `uv run --no-project --python 3.12 --with
 pythtb==2.0.2 --with scipy --with matplotlib`.
 
+### Fillings and gaps of the PythTB engine
+
+`queer.compat.generator.occupation` ports the driver's `pythtb_occupation` call for
+call (`tests/numerical/test_generator_occupation_ports.py`). `resolve_occupation`
+picks the filling in this order: the user's `occupied_bands`; the charge-neutral
+filling from `nelect` and the staged `.eig` (`neutral_filling`), when the model holds
+that many bands below the DFT gap at every DFT k-point whose gap is wider than twice
+`validation_warn_meV` and its own gap is open; the gap holding E_F within
+`fermi_tolerance_eV`. Each candidate's band edges and smallest direct gap are refined
+from the sampled mesh by a compass search (`refine_edges`), so `gap_floor_meV` alone
+tells a gap from a touching, and the refined gap isolates the set. TOPOLOGY and BERRY
+wind Wilson loops with adaptive transverse refinement; BERRY reports the winding
+beside the Kubo integral and the mesh that would resolve its curvature peak.
+
+### The Landau-Zener Hall response (QUEER only)
+
+`QUEER_LZ_HALL` computes the quasistatic sheet Hall current J_H(E) of a film in an
+in-plane field and its harmonics under a drive E0 sin(theta), with
+`queer.finite_field` on the step's own model:
+
+```bash
+python -m queer generator run --step QUEER_LZ_HALL --params queer_params.json
+```
+
+- The band pair is the last filled and first empty band of the filling above, which
+  must be isolated; a spin-unpolarized model counts each band twice.
+- The field lies in the layer at `field_angle_deg` from the first in-plane lattice
+  vector; the current flows along the normal times the field.
+- The valleys come from the local Eq. 8 field E_c(k) on an `lz_scan_mesh` grid: its
+  minima refined, the regions where exp(-E_c / E_max) reaches 1e-6 grouped into
+  periodic components, each centred at its centroid with a window 1.5 times its
+  extent. Windows merge when they overlap and may not hold a point with its periodic
+  image; an active region over a quarter of the zone is no local crossing.
+- The drive range is `hall_field_max_V_m`, else twice the smallest E_c or the largest
+  range below it at which the valleys stay separate and local.
+- Each valley's response (`hall_preset`, `relaxation_T1_ps`, `relaxation_T2_ps` with
+  0 for no pure dephasing, `quadrature_du`) is prepared on the step's worker plan,
+  its lines checkpointed in `.lz_hall_cache`; `time_budget_s` stops the step with
+  `queer_time_budget`, and a rerun resumes.
+- `lz_origin_frac` and `lz_window_invA` fix one valley by hand, to reproduce a
+  published layout: on the Generator's own 5L MnBi2Te4 model at 0.086 V/A, HHH's
+  window, drive and step give its harmonics to 3e-7.
+
+The step writes `Out/lz_hall.json` (valleys, each line's crossings, the current, the
+harmonics, and Omega_c, Omega_v and g^cv along each valley's field line) and
+`Out/lz_scan.json` (the E_c map), with their figures.
+
 ### Quantum geometry of the PythTB engine
 
 `QUEER_QGEOM` (alias `PYTHTB_QGEOM`) runs the Generator's quantum-geometry step: the

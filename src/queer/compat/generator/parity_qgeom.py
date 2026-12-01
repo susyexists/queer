@@ -134,6 +134,10 @@ QGEOM_CORES = frozenset(
         "0efcc4b3079266a8d35644d3d06f648857e31d86b12be173c6f03298a5d505c0",
         "497beb4c22142a6b34a5759469d5036b8cf7508eb217fc95e929ef9abfe0587c",
         "f2a8330f1e0863088d763025202ad86a71b8df4ec3ef0a8fed477a3e2add2384",
+        # A one-line import change, then the occupation rules (which pass QGEOM
+        # the charge-neutral filling but leave its quantum-geometry code alone).
+        "1f6a6301e532289b54859d05716248a9ec3c36547e88c61aed9a1dc80018b11c",
+        "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963",
     }
 )
 RELATIVE = 1e-8
