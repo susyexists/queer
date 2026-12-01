@@ -98,6 +98,7 @@ from typing import Any
 import numpy as np
 
 from ...physics.slab import edge_cells_used
+from . import occupation as filling
 from .berry import plane_file_stem
 from .estimators import (
     CROSSING_METHOD,
@@ -223,7 +224,15 @@ FINGERPRINT_EXACT_KEYS = ("num_wann", "n_R", "n_R_after_ws", "n_R_model", "folde
 BAND_DAT_DEVIATIONS = ("max_meV", "rms_meV", "in_window_max_meV", "in_window_rms_meV")
 
 OCCUPATION_DERIVED = ("n_occ", "metal", "isolated")
-OCCUPATION_ENERGIES_EV = ("gap_eV", "direct_gap_eV", "vbm_eV", "cbm_eV")
+OCCUPATION_ENERGIES_EV = ("gap_eV", "gap_sampled_eV", "direct_gap_eV", "vbm_eV", "cbm_eV")
+# What the electron-count rules add to an occupation block; and which of its
+# energies a reference written before them sampled instead of refined.
+OCCUPATION_COUNT_KEY = "electron_count"
+OCCUPATION_FLOAT_COUNT_KEYS = ("max_edge_deviation_meV",)
+OCCUPATION_COUNT_TOL_MEV = 1e-6
+OCCUPATION_REFINED = ("direct_gap_eV", "vbm_eV", "cbm_eV", "isolation_meV", "vbm_k", "cbm_k", "direct_gap_k")
+OCCUPATION_ADDED = ("electron_count", "electron_count_disagrees", "gap_sampled_eV", "gap_refined")
+OCCUPATION_WARNINGS = frozenset(code for code, _ in filling.WARNING_CODES)
 OCCUPATION_ENERGIES_MEV = ("isolation_meV",)
 OCCUPATION_KPOINTS = {"vbm_k": "vbm_eV", "cbm_k": "cbm_eV", "direct_gap_k": "direct_gap_eV"}
 
@@ -251,6 +260,7 @@ WARNING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         (WARN_DFT_FROZEN_MISMATCH, r"^the model misses frozen DFT states"),
         (WARN_DIPOLE_SOURCES, r"^no dipole sources: "),
         (WARN_SMEARED_COARSE, r"^the Fermi-surface integrals at .* from vertex weights differ"),
+        *((code, pattern.pattern) for code, pattern in filling.WARNING_CODES),
     )
 )
 ENVIRONMENT_WARNINGS = frozenset({WARN_PLOT_SKIPPED})
@@ -266,6 +276,9 @@ class Semantics:
     fermi_surface_contours: bool = True
     localization: bool = True
     dos_mesh_on_every_axis: bool = False
+    # "electron_count": the filling from NELECT, gaps refined, adaptive Wilson
+    # loops; "fermi_level": E_F, a 1 meV gap floor, 5 meV isolation, doubling.
+    occupation_rule: str = "electron_count"
 
     def rules(self) -> dict[str, Any]:
         return {
@@ -273,6 +286,7 @@ class Semantics:
             "fermi_surface_contours_compared": self.fermi_surface_contours,
             "localization_compared": self.localization,
             "dos_mesh_on_every_axis": self.dos_mesh_on_every_axis,
+            "occupation_rule": self.occupation_rule,
         }
 
 
@@ -290,6 +304,14 @@ DRIVER_9F43886 = Semantics(
     fermi_surface_contours=False,
     localization=False,
     dos_mesh_on_every_axis=True,
+    occupation_rule="fermi_level",
+)
+# Every driver core before the occupation rules: it records no occupation_sha256.
+DRIVER_FERMI_LEVEL = Semantics(
+    "driver-fermi-level-filling",
+    "a Generator PythTB driver before the occupation rules: the filling from E_F with a 1 meV gap "
+    "floor on sampled band edges, isolation from 5 meV, Wilson loops refined by doubling",
+    occupation_rule="fermi_level",
 )
 REFERENCE_SEMANTICS: Mapping[str, Semantics] = MappingProxyType(
     {
@@ -318,6 +340,8 @@ def semantics_of(document: Mapping[str, Any]) -> tuple[Semantics, str | None]:
         if isinstance(digest, str) and digest in REFERENCE_SEMANTICS:
             return REFERENCE_SEMANTICS[digest], digest
     digest = provenance.get("core_sha256") or provenance.get("queer_record_sha256")
+    if isinstance(provenance.get("core_sha256"), str) and "occupation_sha256" not in provenance:
+        return DRIVER_FERMI_LEVEL, provenance["core_sha256"]
     return CURRENT_SEMANTICS, digest if isinstance(digest, str) else None
 
 
@@ -885,8 +909,12 @@ class _Comparison:
             decisions.update({key: occupation.get(key) for key in OCCUPATION_DERIVED})
             decisions["applicable"] = topology.get("applicable")
             decisions["z2_computed"] = (topology.get("time_reversal") or {}).get("z2_computed")
+            # Doubling and adaptive refinement place different loops: under the
+            # earlier rule only the planes themselves must match.
+            legacy = self.rules.occupation_rule == "fermi_level"
             decisions["planes"] = {
-                _plane_key(plane): plane.get("transverse_points") for plane in topology.get("planes") or []
+                _plane_key(plane): None if legacy else plane.get("transverse_points")
+                for plane in topology.get("planes") or []
             }
         elif self.family == "BERRY":
             berry = run.block("berry")
@@ -996,6 +1024,9 @@ class _Comparison:
         codes_a, messages_a = codes(self.reference)
         codes_b, messages_b = codes(self.candidate)
         skipped = ENVIRONMENT_WARNINGS | self.producer_warning_codes
+        if self.rules.occupation_rule == "fermi_level":
+            # The earlier rule warned of a Kubo number off an integer; these replace it.
+            skipped = skipped | OCCUPATION_WARNINGS | {WARN_CHERN_NOT_INTEGER}
         kept_a = {code for code in codes_a if code not in skipped}
         kept_b = {code for code in codes_b if code not in skipped}
         texts_a = {m for c, m in zip(codes_a, messages_a) if c not in skipped}
@@ -1048,6 +1079,25 @@ class _Comparison:
         if not reference and not candidate:
             self.quantity(name, NOT_APPLICABLE, detail="absent from both documents")
             return
+        reference, candidate = dict(reference), dict(candidate)
+        if self.rules.occupation_rule == "fermi_level" and candidate.get("gap_refined"):
+            # The reference sampled its band edges at the same points: its gap
+            # is the candidate's sampled one, and the refined edges are new.
+            candidate["gap_eV"] = candidate.get("gap_sampled_eV")
+            for key in OCCUPATION_REFINED:
+                reference.pop(key, None)
+                candidate.pop(key, None)
+            for key in OCCUPATION_ADDED:
+                candidate.pop(key, None)
+            self.quantity(
+                f"{name}.occupation_rule",
+                DOCUMENTED,
+                detail="the reference filled by E_F on sampled band edges; the candidate also "
+                "counts electrons and refines the edges: compared on the sampled gap",
+            )
+        self.compare_count(
+            name, reference.pop(OCCUPATION_COUNT_KEY, None), candidate.pop(OCCUPATION_COUNT_KEY, None)
+        )
         handled = set(OCCUPATION_DERIVED) | set(OCCUPATION_ENERGIES_EV) | set(OCCUPATION_ENERGIES_MEV)
         handled |= set(OCCUPATION_KPOINTS) | {"dos_at_fermi_per_eV"}
         keys = sorted((set(reference) | set(candidate)) - handled)
@@ -1103,6 +1153,31 @@ class _Comparison:
                 self.quantity(f"{name}.edge_kpoints", UNEXPLAINED, None, COORDINATE_TOL, _shorten(detail))
         if direct_flipped:
             self.judge_direct_flag(name, reference, candidate, tied, edge_tol)
+
+    def compare_count(
+        self, name: str, reference: Mapping[str, Any] | None, candidate: Mapping[str, Any] | None
+    ) -> None:
+        """The electron-count record: counts, flags and reasons exactly, its deviation to 1e-6 meV."""
+        if reference is None and candidate is None:
+            return
+        if reference is None or candidate is None:
+            self.quantity(f"{name}.electron_count", UNEXPLAINED, detail="recorded by one run only")
+            return
+        keys = sorted((set(reference) | set(candidate)) - set(OCCUPATION_FLOAT_COUNT_KEYS))
+        self.exact(f"{name}.electron_count", reference, candidate, keys)
+        worst = 0.0
+        for key in OCCUPATION_FLOAT_COUNT_KEYS:
+            a, b = reference.get(key), candidate.get(key)
+            if a is None and b is None:
+                continue
+            difference = _max_difference(a, b)
+            worst = None if difference is None or worst is None else max(worst, difference)
+        self.bounded(
+            f"{name}.electron_count_deviation",
+            worst,
+            OCCUPATION_COUNT_TOL_MEV,
+            "the model's largest deviation from the DFT band edges (meV)",
+        )
 
     def judge_direct_flag(
         self,

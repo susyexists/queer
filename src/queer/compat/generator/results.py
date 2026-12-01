@@ -94,6 +94,16 @@ WARN_DFT_FROZEN_MISMATCH = "dft_frozen_mismatch"
 WARN_DFT_EIG_UNREADABLE = "dft_eig_unreadable"
 WARN_DIPOLE_SOURCES = "dipole_sources_failed"
 WARN_SMEARED_COARSE = "qgeom_smeared_coarse"
+# The filling and the convergence of the Chern numbers (the occupation rules).
+WARN_FERMI_IN_BAND = "fermi_level_in_band"
+WARN_COUNT_UNUSED = "electron_count_unused"
+WARN_COUNT_METALLIC = "electron_count_metallic"
+WARN_COUNT_DISAGREES = "electron_count_disagrees"
+WARN_SMALL_GAP = "small_gap"
+WARN_KUBO_UNCONVERGED = "chern_kubo_unconverged"
+WARN_CHERN_UNCONVERGED = "chern_unconverged"
+WARN_FERMI_SEA_COARSE = "fermi_sea_under_resolved"
+WARN_FERMI_MODE_GAPPED = "fermi_mode_on_gapped_filling"
 
 APPROXIMATION_NOTE = (
     "Tight-binding (diagonal position) approximation, as in the Generator's PythTB engine: the "

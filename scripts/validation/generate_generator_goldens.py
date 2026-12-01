@@ -2,7 +2,8 @@
 
 Each case of ``tests/numerical/generator_golden_cases.py`` is staged in a scratch
 directory with the vendored driver (``tests/oracles/generator_pythtb_core.py``,
-staged as ``_pythtb_core.py`` as the Generator stages it) and run as the
+staged as ``_pythtb_core.py`` as the Generator stages it, with its occupation rules
+``tests/oracles/generator_pythtb_occupation.py`` as ``_pythtb_occupation.py``) and run as the
 Generator runs it, ``python _pythtb_core.py pythtb-run --params
 pythtb_params.json``, under
 
@@ -40,6 +41,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "tests" / "oracles" / "generator_pythtb_core.py"
 KERNEL = ROOT / "tests" / "oracles" / "generator_pythtb_qgeom.py"
+OCCUPATION = ROOT / "tests" / "oracles" / "generator_pythtb_occupation.py"
 QGEOM_STEP = "PYTHTB_QGEOM"
 # Runs the driver in its own environment and records the kernel's final mesh vertices.
 QGEOM_WRAPPER = """import hashlib, json, sys
@@ -144,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             case = cases.CASES[name]
             qgeom = case.step == QGEOM_STEP
             shutil.copyfile(DRIVER, workdir / "_pythtb_core.py")
+            shutil.copyfile(OCCUPATION, workdir / "_pythtb_occupation.py")
             if qgeom:
                 shutil.copyfile(KERNEL, workdir / "_pythtb_qgeom.py")
                 (workdir / "_golden_qgeom.py").write_text(QGEOM_WRAPPER)

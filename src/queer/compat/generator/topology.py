@@ -4,9 +4,9 @@
 model of :class:`~queer.compat.generator.wannier_steps.WannierStepContext`:
 
 - the occupied set comes from :meth:`~WannierStepContext.resolve_occupation`;
-  without a gapped set at E_F, or when its smallest direct gap to the next band
-  is below ``isolation_threshold_meV``, the step reports ``applicable = false``
-  with the driver's reason and computes nothing else;
+  without a gapped set, or when its refined smallest direct gap to the next
+  band does not isolate it, the step reports ``applicable = false`` with the
+  driver's reason and computes nothing else;
 - time reversal: the levels at the time-reversal-invariant momenta must pair
   within ``kramers_tol_meV``. ``z2 = auto`` computes Z2 for a spinor model
   whose levels pair, ``on`` always (with a warning when that check fails),
@@ -14,10 +14,12 @@ model of :class:`~queer.compat.generator.wannier_steps.WannierStepContext`:
 - planes: ``planes`` when given, else the layer of a 2D model or k_c = 0 and 1/2
   for c = 3, 1, 2 of a 3D one. Each plane is scanned by
   :func:`~queer.observables.topology.wilson_plane` with ``loop_points`` per
-  loop and ``transverse_points`` loops rounded up to an even count, doubled at
-  most ``max_refinements`` times until the winding is resolved and the Z2 flow
-  unambiguous. Its links are exact diagonal-embedding overlaps that close on
-  the first point's states at k + G, which equals the driver's closing phase;
+  loop and ``transverse_points`` loops rounded up to an even count, with loops
+  added where the Berry phase jumps for at most ``max_refinements`` rounds
+  until the winding is resolved and the Z2 flow unambiguous (adaptive
+  refinement). An unresolved plane reports ``chern`` null beside its raw
+  winding. Its links are exact diagonal-embedding overlaps that close on the
+  first point's states at k + G, which equals the driver's closing phase;
 - a 3D model with Z2 reports the strong and weak indices; a 2D model reports
   ``nu``, the first plane's Z2 as computed even when its flow is ambiguous.
 
@@ -37,6 +39,7 @@ import numpy as np
 
 from ...observables.topology import topology_planes, trim_points, wilson_plane
 from ...physics.topology import kramers_degenerate, plane_axes, z2_indices
+from . import occupation as filling
 from .plots import new_figure, save_figure
 from .results import (
     ERR_NUMERICAL,
@@ -53,15 +56,6 @@ NOT_GAPPED_REASON = (
     "occupied_bands to the band count of an isolated group."
 )
 Z2_FORCED_WARNING = "Z2 forced on without Kramers degeneracy: it is not a well-defined invariant here."
-
-
-def not_isolated_reason(occupied: int, isolation_meV: float) -> str:
-    """Why the invariants of ``occupied`` bands that touch the next band are not computed."""
-    return (
-        f"Bands {occupied} and {occupied + 1} touch somewhere in the Brillouin zone "
-        f"(smallest direct gap {isolation_meV:.2f} meV): "
-        "invariants of a non-isolated band set are undefined."
-    )
 
 
 def step_planes(requested: Any, periodic: Sequence[int]) -> list[tuple[int, float]]:
@@ -96,7 +90,9 @@ def run_topology(context: WannierStepContext) -> None:
         return
     if not occupation.get("isolated"):
         topology["applicable"] = False
-        topology["reason"] = not_isolated_reason(occupied, occupation.get("isolation_meV", 0))
+        topology["reason"] = filling.not_isolated_reason(
+            occupied, occupation, params.get("isolation_threshold_meV")
+        )
         return
     topology["applicable"] = True
 
@@ -141,6 +137,7 @@ def run_topology(context: WannierStepContext) -> None:
                 z2=want_z2,
                 z2_pos_tol=tolerance,
                 execution=options,
+                refinement="adaptive",
             )
         except ValueError as error:
             raise RunnerError(
@@ -152,7 +149,8 @@ def run_topology(context: WannierStepContext) -> None:
             "value": value,
             "loop_axis": a,
             "transverse_axis": b,
-            "chern": int(flow["chern"]),
+            # An unconverged winding is no integer: the raw value says how far off.
+            "chern": int(flow["chern"]) if bool(flow["converged"]) else None,
             "chern_raw": chern_raw,
             "max_phase_step": float(flow["max_phase_step"]),
             "converged": bool(flow["converged"]),

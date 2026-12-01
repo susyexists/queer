@@ -59,6 +59,8 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "reference_band_job_id": None,
         "wannier_omega_I_A2": None,
         "time_budget_s": None,
+        # Electrons of the WANNIER job's own DFT run: the charge-neutral filling.
+        "nelect": None,
         # Model build and validation.
         "ws_correction": "auto",
         "min_hopping_norm": None,
@@ -68,7 +70,9 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "validation_fail_meV": 100.0,
         "fermi_tolerance_eV": 0.02,
         "occupied_bands": None,
-        "isolation_threshold_meV": 5.0,
+        # None: any gap above the touching floor (gap_floor_meV) isolates.
+        "isolation_threshold_meV": None,
+        "gap_floor_meV": None,
         # Execution.
         "workers": None,
         "chunk_size": None,
@@ -86,7 +90,7 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "planes": None,
         "loop_points": 81,
         "transverse_points": 61,
-        "max_refinements": 2,
+        "max_refinements": 12,
         "z2": "auto",
         "kramers_tol_meV": 1.0,
         "z2_pos_tol": 0.01,
@@ -130,6 +134,7 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
 # Keys the submitter resolves from the source WANNIER job; never wizard fields.
 CONTEXT_PARAM_KEYS: tuple[str, ...] = (
     "fermi_source",
+    "nelect",
     "ws_hint",
     "spinors",
     "structure",
@@ -152,7 +157,12 @@ SHARED_PARAM_KEYS: tuple[str, ...] = (
     "chunk_size",
     "energy_window_eV",
 )
-_OCCUPATION_KEYS = ("occupied_bands", "fermi_tolerance_eV", "isolation_threshold_meV")
+_OCCUPATION_KEYS = (
+    "occupied_bands",
+    "fermi_tolerance_eV",
+    "isolation_threshold_meV",
+    "gap_floor_meV",
+)
 STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         STEP_BANDS: (
@@ -162,6 +172,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "dos_step_eV",
             "pdos",
             "fermi_tolerance_eV",
+            "gap_floor_meV",
             "fermi_surface",
             "fermi_surface_mesh",
         ),
@@ -239,6 +250,7 @@ _OCCUPATION_FIELDS: dict[str, Mapping[str, Any]] = {
     "occupied_bands": {"kind": "integer", "min": 1},
     "fermi_tolerance_eV": {"kind": "number", "min": 0, "unit": "eV"},
     "isolation_threshold_meV": {"kind": "number", "min": 0, "unit": "meV"},
+    "gap_floor_meV": {"kind": "number", "min": 0, "unit": "meV"},
 }
 STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
     {
@@ -249,6 +261,7 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "dos_step_eV": {"kind": "number", "min_exclusive": 0, "unit": "eV"},
             "pdos": {"kind": "boolean"},
             "fermi_tolerance_eV": {"kind": "number", "min": 0, "unit": "eV"},
+            "gap_floor_meV": {"kind": "number", "min": 0, "unit": "meV"},
             "fermi_surface": {"kind": "boolean"},
             "fermi_surface_mesh": {"kind": "integer", "min": 2},
         },
@@ -448,7 +461,7 @@ def _special(key: str, value: Any) -> Any:
         return value
     if key in ("ws_hint", "spinors"):
         return _coerce({"kind": "boolean"}, value)
-    if key in ("wannier_omega_I_A2", "time_budget_s"):
+    if key in ("wannier_omega_I_A2", "time_budget_s", "nelect"):
         return _number(value)
     if key == "structure":
         if not isinstance(value, Mapping):

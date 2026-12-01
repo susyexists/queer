@@ -24,12 +24,30 @@ def load_oracle(name):
         raise ImportError(f"cannot load the oracle {name!r}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    # The driver imports its occupation rules by their staged name; that name
+    # stands for the vendored copy only while the driver loads.
+    sibling = load_oracle("generator_pythtb_occupation") if name == "generator_pythtb_core" else None
+    previous = sys.modules.get("_pythtb_occupation")
+    if sibling is not None:
+        sys.modules["_pythtb_occupation"] = sibling
     try:
         spec.loader.exec_module(module)
     except BaseException:
         del sys.modules[module_name]
         raise
+    finally:
+        if sibling is not None:
+            if previous is None:
+                sys.modules.pop("_pythtb_occupation", None)
+            else:
+                sys.modules["_pythtb_occupation"] = previous
     return module
+
+
+@pytest.fixture(scope="session")
+def generator_occupation():
+    """The Generator driver's occupation rules, as copied into ``tests/oracles``."""
+    return load_oracle("generator_pythtb_occupation")
 
 
 @pytest.fixture(scope="session")

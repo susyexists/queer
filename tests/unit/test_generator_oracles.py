@@ -20,7 +20,11 @@ def recorded_hashes():
 def test_every_vendored_file_matches_its_recorded_sha256():
     recorded = recorded_hashes()
     vendored = {path.name for path in ORACLES.glob("*.py")}
-    assert set(recorded) == vendored == {"generator_pythtb_core.py", "generator_pythtb_qgeom.py"}
+    assert set(recorded) == vendored == {
+        "generator_pythtb_core.py",
+        "generator_pythtb_occupation.py",
+        "generator_pythtb_qgeom.py",
+    }
     for name, digest in recorded.items():
         assert hashlib.sha256((ORACLES / name).read_bytes()).hexdigest() == digest, name
 

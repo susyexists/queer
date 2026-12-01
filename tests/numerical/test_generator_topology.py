@@ -102,12 +102,16 @@ def test_a_haldane_layer_has_the_drivers_wilson_flow_and_chern_number(generator_
     assert [plane[key] for key in ("fixed_axis", "value", "loop_axis", "transverse_axis")] == [2, 0.0, 0, 1]
     assert abs(plane["chern"]) == 1 and plane["chern_raw"] == pytest.approx(plane["chern"], abs=1e-6)
     assert plane["converged"] is True and plane["max_phase_step"] < np.pi / 2
-    assert plane["loop_points"] == 21 and plane["transverse_points"] % 12 == 0
+    # Loops are added only where the phase jumps: at least the even base count.
+    assert plane["loop_points"] == 21 and plane["transverse_points"] >= 12
     assert plane["file"] == "Out/wcc_k3_0.json"
 
     data = json.loads((tmp_path / "Out" / "wcc_k3_0.json").read_text())
     assert set(data) == {"t", "berry_phase", "wcc", "gap_midpoints"} and data["gap_midpoints"] is None
-    assert_allclose(data["t"], np.arange(plane["transverse_points"]) / plane["transverse_points"])
+    # The even base grid, plus loops where the phase jumps, in order.
+    t = np.asarray(data["t"])
+    assert len(t) == plane["transverse_points"] and np.all(np.diff(t) > 0)
+    assert np.isin(np.round(np.arange(12) / 12, 12), np.round(t, 12)).all()
     phases, centres = driver_flow(generator_core, job, 0.0, 21, data["t"], 1)
     assert circular(data["berry_phase"], phases, 2 * np.pi) < 1e-9
     assert circular(data["wcc"], centres, 1.0) < 1e-9
@@ -121,7 +125,7 @@ def test_a_haldane_layer_has_the_drivers_wilson_flow_and_chern_number(generator_
         ("Out/wcc_k3_0.png", "Wannier charge centres, k3 = 0", "plot"),
     ]
     stages = [plan["stage"] for plan in document["provenance"]["parallel"]]
-    assert stages == ["occupation", "Wilson loops, k3=0"]
+    assert stages == ["occupation", "gap refinement, 1 bands", "Wilson loops, k3=0"]
 
 
 def test_a_trivial_haldane_layer_has_chern_zero(tmp_path):
@@ -225,8 +229,8 @@ def test_a_set_touching_the_next_band_is_not_applicable(tmp_path):
     assert topology["occupation"]["isolated"] is False
     assert topology["applicable"] is False and topology["planes"] == []
     assert topology["reason"] == (
-        f"Bands 1 and 2 touch somewhere in the Brillouin zone (smallest direct gap {isolation:.2f} meV): "
-        "invariants of a non-isolated band set are undefined."
+        f"The smallest direct gap above band 1 is {isolation:.3f} meV, below the isolation "
+        "threshold of 1e+06 meV set on the step."
     )
     assert "time_reversal" not in topology and not list((tmp_path / "Out").glob("wcc_*"))
 

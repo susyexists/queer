@@ -955,8 +955,14 @@ def test_the_registry_names_the_first_driver_revision():
     assert parity.semantics_of({"provenance": {"core_sha256": LEGACY_CORE}})[0].name == "driver-9f43886"
     # The edge-crossing rule of a reference is read from its structure, not its core.
     assert list(parity.REFERENCE_SEMANTICS) == [LEGACY_CORE]
+    assert parity.REFERENCE_SEMANTICS[LEGACY_CORE].occupation_rule == "fermi_level"
+    # A core is current once it records its occupation rules; every earlier one
+    # filled by E_F.
     for core in NEAREST_ENERGY_CORES:
-        assert parity.semantics_of({"provenance": {"core_sha256": core}})[0] is parity.CURRENT_SEMANTICS
+        earlier = parity.semantics_of({"provenance": {"core_sha256": core}})[0]
+        assert earlier is parity.DRIVER_FERMI_LEVEL and earlier.occupation_rule == "fermi_level"
+        current = {"provenance": {"core_sha256": core, "occupation_sha256": "0" * 64}}
+        assert parity.semantics_of(current)[0] is parity.CURRENT_SEMANTICS
     assert "edge_crossings_rule" not in parity.CURRENT_SEMANTICS.rules()
     assert parity.semantics_of({"engine": "queer", "provenance": {}})[0] is parity.CURRENT_SEMANTICS
     assert parity.passing({"verdict": PASS_DOCUMENTED}) and not parity.passing({"verdict": UNEXPLAINED})

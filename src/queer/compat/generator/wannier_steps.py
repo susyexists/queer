@@ -61,6 +61,7 @@ from ...io.wannier import (
 )
 from ...models.wannier import WannierModel
 from ...physics.operators import table_hermiticity
+from . import occupation
 from .estimators import (
     BandEdges,
     band_deviation,
@@ -88,6 +89,7 @@ from .results import (
     WARN_BAND_DAT_MISSING,
     WARN_FERMI_OUTSIDE_FROZEN,
     WARN_PLOT_SKIPPED,
+    WARN_SMALL_GAP,
     WARN_WS_ASSUMED_DEFAULT,
     WARN_WS_NO_MP_GRID,
     RunLog,
@@ -104,6 +106,7 @@ BAND_KPT_FILENAME = f"{SEEDNAME}_band.kpt"
 BAND_DAT_FILENAME = f"{SEEDNAME}_band.dat"
 LABELINFO_FILENAME = f"{SEEDNAME}_band.labelinfo.dat"
 WSVEC_FILENAME = f"{SEEDNAME}_wsvec.dat"
+EIG_FILENAME = f"{SEEDNAME}.eig"
 REQUIRED_INPUTS: tuple[str, ...] = (WIN_FILENAME, HR_FILENAME, CENTRES_FILENAME)
 WIN_WINDOW_KEYS: tuple[str, ...] = ("dis_froz_min", "dis_froz_max", "dis_win_min", "dis_win_max")
 # The deviation statistics an automatic Wigner-Seitz decision reports per candidate.
@@ -659,13 +662,14 @@ class WannierStepContext:
         return path
 
     def resolve_occupation(self, extra_points=None) -> dict[str, Any]:
-        """The occupied band set from the driver's mesh plus the band path (gap classification).
+        """The occupied band set from the driver's mesh plus the band path, its gaps refined.
 
         The mesh has 36 divisions per periodic axis for a 2D model and 16 for a
-        3D one; ``extra_points`` (fractional) join it. :func:`classify_gap` runs
-        with ``fermi_tolerance_eV`` and ``occupied_bands``; a gapped result also
-        reports the smallest direct gap above the occupied set
-        (``isolation_meV``) and whether it reaches ``isolation_threshold_meV``.
+        3D one; ``extra_points`` (fractional) join it. :meth:`classify` picks
+        the filling. A gapped result also reports the refined smallest direct
+        gap above the occupied set (``isolation_meV``) and whether it isolates
+        the set: any gap above the touching floor (``gap_floor_meV``), or at
+        least ``isolation_threshold_meV`` when that is set.
         """
         divisions = OCCUPATION_DIVISIONS[2] if len(self.periodic) == 2 else OCCUPATION_DIVISIONS[3]
         points = uniform_mesh([divisions] * 3, self.periodic)
@@ -682,22 +686,86 @@ class WannierStepContext:
         for start in range(0, len(points), options.batch_size):
             stop = start + options.batch_size
             edges.add(points[start:stop], energies[start:stop])
+        info = self.classify(edges, 1.0 / divisions)
+        occupied = info.get("n_occ")
+        if occupied:
+            isolation = float(info["direct_gap_eV"]) * 1000.0
+            threshold = self.params.get("isolation_threshold_meV")
+            info["isolation_meV"] = isolation
+            info["isolated"] = bool(
+                isolation > self.gap_floor() * 1000.0 and (threshold is None or isolation >= float(threshold))
+            )
+            if info["isolated"] and isolation < occupation.SMALL_GAP_EV * 1000.0:
+                self.record.warn(WARN_SMALL_GAP, occupation.small_gap_warning(occupied, isolation))
+        return info
+
+    def gap_floor(self) -> float:
+        """Two bands closer than this (eV) touch: ``gap_floor_meV``, else 1 ueV."""
+        value = self.params.get("gap_floor_meV")
+        return occupation.GAP_FLOOR_EV if value is None else max(float(value), 0.0) / 1e3
+
+    def classify(self, edges: BandEdges, spacing: float) -> dict[str, Any]:
+        """:func:`classify_gap` with this run's electron count and refined band edges.
+
+        ``spacing`` is the sampled mesh step (fractional), the refinement's
+        first stencil step. The filling's warnings go to the record.
+        """
+
+        def energies(kpoints):
+            return self.model.energies(np.asarray(kpoints, dtype=float).reshape(-1, 3)).T
+
+        def refine(count: int) -> dict[str, Any]:
+            self.parallel(f"gap refinement, {count} bands", 1, 3 * occupation.REFINE_STARTS, chunk=1)
+            return occupation.refine_edges(energies, edges, count, self.periodic, spacing)
+
+        tolerance = float(self.params.driver_value("fermi_tolerance_eV", 0.02))
         try:
             info = classify_gap(
                 edges,
-                float(self.params.driver_value("fermi_tolerance_eV", 0.02)),
+                tolerance,
                 self.params.get("occupied_bands"),
+                neutral=self.electron_count(),
+                refine=refine,
+                gap_floor=self.gap_floor(),
             )
         except ValueError as error:
             raise RunnerError(ERR_BAD_PARAMS, str(error)) from error
-        occupied = info.get("n_occ")
-        if occupied:
-            isolation = float(edges.direct[occupied - 1]) * 1000.0
-            info["isolation_meV"] = isolation
-            info["isolated"] = bool(
-                isolation >= float(self.params.driver_value("isolation_threshold_meV", 5.0))
-            )
+        for message in occupation.filling_warnings(info, tolerance):
+            self.record.warn(occupation.warning_code(message), message)
         return info
+
+    def electron_count(self) -> dict[str, Any] | None:
+        """The filling the DFT run's NELECT implies (:func:`~occupation.neutral_filling`), once.
+
+        None when no ``nelect`` was passed; the staged ``.eig`` is recorded as
+        an input when it is read.
+        """
+        if not hasattr(self, "_electron_count"):
+            self._electron_count: dict[str, Any] | None = None
+            nelect = self.params.get("nelect")
+            if nelect is not None:
+                eig_path = self._path(EIG_FILENAME)
+                eig = None
+                if eig_path.exists():
+                    eig = eig_path.read_text()
+                    self.record.record_input(EIG_FILENAME)
+                win = {
+                    "keywords": dict(self.win.keywords),
+                    "dis_win_min": self.win.dis_win_min,
+                    "num_wann": self.win.num_wann,
+                    "num_bands": self.win.num_bands,
+                }
+                self._electron_count = occupation.neutral_filling(
+                    float(nelect),
+                    self.spinors,
+                    eig,
+                    win,
+                    self._path(WIN_FILENAME).read_text(),
+                    lambda kpoints: self.model.energies(np.asarray(kpoints, dtype=float)).T,
+                    self.fermi,
+                    float(self.params.driver_value("validation_warn_meV", 5.0)) / 1e3,
+                )
+        return self._electron_count
 
 
 def model_stage(

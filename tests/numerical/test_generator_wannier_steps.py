@@ -561,8 +561,11 @@ def test_occupation_reproduces_the_drivers_gap_classification(generator_core, tm
         assert_allclose(info[key], expected[key], atol=1e-12)
     assert info["isolation_meV"] == pytest.approx(float(edges.direct[0]) * 1000.0, abs=1e-9)
     assert info["isolated"] is True
-    assert context.record.parallel[-1]["stage"] == "occupation"
-    assert context.record.parallel[-1]["k_points"] == 36 * 36 + len(kpoints)
+    assert [plan["stage"] for plan in context.record.parallel[-2:]] == [
+        "occupation",
+        "gap refinement, 1 bands",
+    ]
+    assert context.record.parallel[-2]["k_points"] == 36 * 36 + len(kpoints)
     narrow = build(tmp_path, step_type="PYTHTB_TOPOLOGY", isolation_threshold_meV=1e6).resolve_occupation()
     assert narrow["isolated"] is False
     with pytest.raises(RunnerError) as caught:

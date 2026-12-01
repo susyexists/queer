@@ -48,6 +48,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+# The occupation rules: the package module in the backend, the staged copy on HPC.
+try:
+    from engines import pythtb_occupation as filling
+except ImportError:  # pragma: no cover - the staged driver
+    import _pythtb_occupation as filling  # type: ignore[no-redef]
+
 # ---------------------------------------------------------------------------
 # Results contract (shared with engines/pythtb_provider.py and the parser)
 # ---------------------------------------------------------------------------
@@ -103,11 +109,16 @@ STEP_TYPES: Tuple[str, ...] = (
     STEP_SLAB,
     STEP_QGEOM,
 )
-# Optional bindings beyond the model files, per step.
+# Optional bindings beyond the model files, per step: the .eig gives the
+# charge-neutral filling (and QGEOM's check against the DFT states).
 STEP_EXTRA_INPUTS: Dict[str, Tuple[str, ...]] = {
-    STEP_QGEOM: POSITION_INPUTS + (EIG_FILENAME,)
+    STEP_BANDS: (EIG_FILENAME,),
+    STEP_TOPOLOGY: (EIG_FILENAME,),
+    STEP_BERRY: (EIG_FILENAME,),
+    STEP_QGEOM: POSITION_INPUTS + (EIG_FILENAME,),
 }
 QGEOM_MODULE_FILENAME = "_pythtb_qgeom.py"
+OCCUPATION_MODULE_FILENAME = "_pythtb_occupation.py"
 
 # Stable failure codes. The parser turns them into the job's failure_reason.
 ERR_ENV_MISSING = "pythtb_env_missing"
@@ -163,6 +174,8 @@ DEFAULT_PARAMS: Dict[str, Any] = {
     "display_labels": None,
     "source_wannier_job_id": None,
     "reference_band_job_id": None,
+    # Electrons of the WANNIER job's own DFT run: the charge-neutral filling.
+    "nelect": None,
     # Model build and validation.
     "ws_correction": "auto",
     "min_hopping_norm": None,
@@ -172,7 +185,9 @@ DEFAULT_PARAMS: Dict[str, Any] = {
     "validation_fail_meV": 100.0,
     "fermi_tolerance_eV": 0.02,
     "occupied_bands": None,
-    "isolation_threshold_meV": 5.0,
+    # None: any gap above the touching floor (gap_floor_meV) isolates.
+    "isolation_threshold_meV": None,
+    "gap_floor_meV": None,
     # Execution.
     "workers": None,
     "chunk_size": None,
@@ -190,7 +205,7 @@ DEFAULT_PARAMS: Dict[str, Any] = {
     "planes": None,
     "loop_points": 81,
     "transverse_points": 61,
-    "max_refinements": 2,
+    "max_refinements": 12,
     "z2": "auto",
     "kramers_tol_meV": 1.0,
     "z2_pos_tol": 0.01,
@@ -232,6 +247,7 @@ DEFAULT_PARAMS: Dict[str, Any] = {
 # Keys the submitter resolves; never shown as wizard fields.
 CONTEXT_PARAM_KEYS: Tuple[str, ...] = (
     "fermi_source",
+    "nelect",
     "ws_hint",
     "spinors",
     "structure",
@@ -264,6 +280,7 @@ STEP_PARAM_KEYS: Dict[str, Tuple[str, ...]] = {
         "dos_step_eV",
         "pdos",
         "fermi_tolerance_eV",
+        "gap_floor_meV",
         "fermi_surface",
         "fermi_surface_mesh",
     ),
@@ -271,6 +288,7 @@ STEP_PARAM_KEYS: Dict[str, Tuple[str, ...]] = {
         "occupied_bands",
         "fermi_tolerance_eV",
         "isolation_threshold_meV",
+        "gap_floor_meV",
         "planes",
         "loop_points",
         "transverse_points",
@@ -283,6 +301,7 @@ STEP_PARAM_KEYS: Dict[str, Tuple[str, ...]] = {
         "occupied_bands",
         "fermi_tolerance_eV",
         "isolation_threshold_meV",
+        "gap_floor_meV",
         "berry_plane",
         "berry_mesh",
         "occupation",
@@ -1045,127 +1064,20 @@ def band_deviation(
 # ---------------------------------------------------------------------------
 
 
-class BandEdges:
-    """Running per-band extrema, Fermi-level counts and direct gaps over k-chunks."""
-
-    def __init__(self, n_bands: int):
-        self.minimum = np.full(n_bands, np.inf)
-        self.maximum = np.full(n_bands, -np.inf)
-        self.argmin = np.zeros((n_bands, 3))
-        self.argmax = np.zeros((n_bands, 3))
-        self.direct = np.full(max(n_bands - 1, 0), np.inf)
-        self.direct_at = np.zeros((max(n_bands - 1, 0), 3))
-        self.count_min = n_bands
-        self.count_max = 0
-        self.n_k = 0
-
-    def add(self, kpts: np.ndarray, energies: np.ndarray) -> None:
-        energies = np.asarray(energies, float).reshape(len(kpts), -1)
-        if not len(kpts):
-            return
-        lo = energies.argmin(axis=0)
-        hi = energies.argmax(axis=0)
-        cand_min = energies[lo, np.arange(energies.shape[1])]
-        cand_max = energies[hi, np.arange(energies.shape[1])]
-        better = cand_min < self.minimum
-        self.minimum[better] = cand_min[better]
-        self.argmin[better] = kpts[lo[better]]
-        better = cand_max > self.maximum
-        self.maximum[better] = cand_max[better]
-        self.argmax[better] = kpts[hi[better]]
-        if energies.shape[1] > 1:
-            gaps = np.diff(energies, axis=1)
-            at = gaps.argmin(axis=0)
-            cand = gaps[at, np.arange(gaps.shape[1])]
-            better = cand < self.direct
-            self.direct[better] = cand[better]
-            self.direct_at[better] = kpts[at[better]]
-        counts = (energies < 0.0).sum(axis=1)
-        self.count_min = min(self.count_min, int(counts.min()))
-        self.count_max = max(self.count_max, int(counts.max()))
-        self.n_k += len(kpts)
-
-    def merge(self, other: "BandEdges") -> None:
-        better = other.minimum < self.minimum
-        self.minimum[better] = other.minimum[better]
-        self.argmin[better] = other.argmin[better]
-        better = other.maximum > self.maximum
-        self.maximum[better] = other.maximum[better]
-        self.argmax[better] = other.argmax[better]
-        better = other.direct < self.direct
-        self.direct[better] = other.direct[better]
-        self.direct_at[better] = other.direct_at[better]
-        self.count_min = min(self.count_min, other.count_min)
-        self.count_max = max(self.count_max, other.count_max)
-        self.n_k += other.n_k
+BandEdges = filling.BandEdges
 
 
 def classify_gap(
-    edges: BandEdges, fermi_tolerance: float, occupied_bands: Optional[int] = None
+    edges: BandEdges,
+    fermi_tolerance: float,
+    occupied_bands: Optional[int] = None,
+    **rules: Any,
 ) -> Dict[str, Any]:
-    """Insulator or metal, the occupied Wannier band count, and the gap.
-
-    The Fermi level (energy zero) need not sit mid-gap: VASP often places it at
-    the valence-band top. A global gap counts when it lies within
-    ``fermi_tolerance`` of E_F, or when the user named the occupied band count.
-    """
-    n = len(edges.minimum)
-    result: Dict[str, Any] = {"n_bands": n, "k_points_sampled": int(edges.n_k)}
-    chosen = None
-    if occupied_bands is not None:
-        nocc = int(occupied_bands)
-        if not 0 < nocc < n:
-            raise PythtbError(
-                ERR_BAD_PARAMS, f"occupied_bands={nocc} must lie between 1 and {n - 1}"
-            )
-        chosen = nocc
-        result["n_occ_source"] = "user"
-    else:
-        best = None
-        for nocc in range(1, n):
-            lo, hi = edges.maximum[nocc - 1], edges.minimum[nocc]
-            if hi - lo <= 1e-3:
-                continue
-            if lo - fermi_tolerance <= 0.0 <= hi + fermi_tolerance:
-                # Prefer the gap whose interior holds E_F most squarely.
-                score = min(0.0 - lo, hi - 0.0)
-                if best is None or score > best[0]:
-                    best = (score, nocc)
-        if best is not None:
-            chosen = best[1]
-            result["n_occ_source"] = "auto"
-    if chosen is None:
-        crossing = [
-            int(b) for b in range(n) if edges.minimum[b] < 0.0 < edges.maximum[b]
-        ]
-        result.update(
-            metal=True,
-            n_occ=None,
-            gap_eV=None,
-            bands_crossing_fermi=crossing,
-            fermi_level_outside_model=bool(
-                edges.maximum.max() < 0.0 or edges.minimum.min() > 0.0
-            ),
-        )
-        return result
-    nocc = chosen
-    lo, hi = float(edges.maximum[nocc - 1]), float(edges.minimum[nocc])
-    direct = float(edges.direct[nocc - 1]) if nocc - 1 < len(edges.direct) else None
-    vbm_k = edges.argmax[nocc - 1].tolist()
-    cbm_k = edges.argmin[nocc].tolist()
-    result.update(
-        metal=hi - lo <= 1e-3,
-        n_occ=int(nocc),
-        gap_eV=float(hi - lo),
-        direct_gap_eV=direct,
-        direct_gap_k=edges.direct_at[nocc - 1].tolist() if direct is not None else None,
-        is_direct=bool(np.allclose(vbm_k, cbm_k, atol=1e-6)),
-        vbm_eV=lo,
-        cbm_eV=hi,
-        vbm_k=vbm_k,
-        cbm_k=cbm_k,
-    )
-    return result
+    """``pythtb_occupation.classify_gap``, its refusal as this driver's error."""
+    try:
+        return filling.classify_gap(edges, fermi_tolerance, occupied_bands, **rules)
+    except ValueError as exc:
+        raise PythtbError(ERR_BAD_PARAMS, str(exc)) from exc
 
 
 def gaussian_dos(hist: np.ndarray, step: float, sigma: float) -> np.ndarray:
@@ -1187,53 +1099,9 @@ def gaussian_dos(hist: np.ndarray, step: float, sigma: float) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def wilson_loop(
-    occ_vectors: Sequence[np.ndarray], boundary_phase: np.ndarray
-) -> Tuple[float, np.ndarray]:
-    """Berry phase and Wannier charge centres of one closed k-loop.
-
-    ``occ_vectors[j]`` are the occupied states at loop point j, as rows
-    (n_occ, n_orb) in PythTB's cell-periodic convention; the loop closes on the
-    first point times ``boundary_phase`` = exp(-i G.tau). Every link is made
-    unitary by SVD, as PythTB's WFArray.berry_phase does.
-
-    Returns ``(phi, wcc)``: phi = -Im ln det W in (-pi, pi], and the sorted
-    centres -arg(lambda)/2pi folded into [0, 1).
-    """
-    n_occ = occ_vectors[0].shape[0]
-    W = np.eye(n_occ, dtype=complex)
-    count = len(occ_vectors)
-    for j in range(count):
-        a = occ_vectors[j]
-        b = (
-            occ_vectors[j + 1]
-            if j + 1 < count
-            else occ_vectors[0] * boundary_phase[None, :]
-        )
-        u, _, vh = np.linalg.svd(a.conj() @ b.T)
-        W = W @ (u @ vh)
-    phi = float(-np.angle(np.linalg.det(W)))
-    wcc = np.sort(np.mod(-np.angle(np.linalg.eigvals(W)) / (2.0 * np.pi), 1.0))
-    return phi, wcc
-
-
-def wrap_phase(x: np.ndarray) -> np.ndarray:
-    return (np.asarray(x, float) + np.pi) % (2.0 * np.pi) - np.pi
-
-
-def chern_from_phases(phases: Sequence[float]) -> Tuple[float, float]:
-    """Chern number of a plane from the loop Berry phases along its closed transverse axis.
-
-    C = -(1/2 pi) sum_j wrap(phi_{j+1} - phi_j). The minus sign matches PythTB's
-    own WFArray.chern_number / TBModel.chern_number for the same plane
-    orientation. Returns ``(chern, max_step)``; the winding is trustworthy only
-    while every step stays well below pi.
-    """
-    phi = np.asarray(phases, float)
-    steps = wrap_phase(np.diff(np.append(phi, phi[0])))
-    return float(-steps.sum() / (2.0 * np.pi)), (
-        float(np.abs(steps).max()) if len(steps) else 0.0
-    )
+wilson_loop = filling.wilson_loop
+wrap_phase = filling.wrap_phase
+chern_from_phases = filling.chern_from_phases
 
 
 def _largest_gap_midpoint(wcc: np.ndarray) -> Tuple[float, float]:
@@ -2909,6 +2777,20 @@ def _w_path_weights(kpts: np.ndarray):
     return energies, per_species
 
 
+def _energies(kpts: np.ndarray) -> np.ndarray:
+    """Model energies (from E_F) at fractional k. The hopping table gives
+    PythTB's spectrum without its seconds of setup per call; PythTB itself
+    serves when cutoffs thinned its model."""
+    table = _STATE.get("energy_table")
+    if table is None:
+        return _solve(kpts)
+    return eigvals_from_table(table[0], table[1], kpts) - table[2]
+
+
+def _w_refine(task: Tuple[Any, ...]) -> Tuple[float, np.ndarray, int]:
+    return filling.search_task(_energies, task)
+
+
 def _w_wilson(task: Tuple[np.ndarray, int]) -> Tuple[float, np.ndarray]:
     loop_k, n_occ = task
     _, vecs = _solve(loop_k, vectors=True)
@@ -3107,6 +2989,8 @@ class Context:
             onsite_imag_tol=1e-6,
         )
         _STATE["model"] = model
+        cut = self.params.get("min_hopping_norm") or self.params.get("max_distance")
+        _STATE["energy_table"] = None if cut else (R, H, self.fermi)
         self.model = model
         self.recip = reciprocal_lattice(self.lattice)
         self.orb_red = np.asarray(model.get_orb_vecs(), float).reshape(self.n_orb, 3)
@@ -3486,11 +3370,9 @@ class Context:
     def resolve_occupation(
         self, extra_points: Optional[np.ndarray] = None
     ) -> Dict[str, Any]:
-        """The occupied band set from a modest mesh plus the path (gap classification)."""
-        if len(self.periodic) == 2:
-            mesh = uniform_mesh([36, 36, 36], self.periodic)
-        else:
-            mesh = uniform_mesh([16, 16, 16], self.periodic)
+        """The occupied band set from a modest mesh plus the path, its gaps refined."""
+        divisions = 36 if len(self.periodic) == 2 else 16
+        mesh = uniform_mesh([divisions] * 3, self.periodic)
         pts = mesh if extra_points is None else np.concatenate([mesh, extra_points])
         try:
             pts = np.concatenate([pts, self.band_path()["kpoints"]])
@@ -3500,19 +3382,80 @@ class Context:
         edges = BandEdges(self.n_orb)
         for chunk_edges, _ in _pmap(_w_edges, _chunks(pts, chunk), workers):
             edges.merge(chunk_edges)
-        info = classify_gap(
-            edges,
-            float(self.params.get("fermi_tolerance_eV") or 0.02),
-            self.params.get("occupied_bands"),
-        )
+        info = self.classify(edges, 1.0 / divisions)
         nocc = info.get("n_occ")
         if nocc:
-            isolation = float(edges.direct[nocc - 1]) * 1000.0
+            # The refined smallest direct gap: any open gap isolates the set,
+            # and the Wilson loop's own convergence guards a small one.
+            isolation = float(info["direct_gap_eV"]) * 1000.0
+            threshold = self.params.get("isolation_threshold_meV")
             info["isolation_meV"] = isolation
             info["isolated"] = bool(
-                isolation >= float(self.params.get("isolation_threshold_meV") or 5.0)
+                isolation > self.gap_floor() * 1000.0
+                and (threshold is None or isolation >= float(threshold))
             )
+            if info["isolated"] and isolation < filling.SMALL_GAP_EV * 1000.0:
+                self.warnings.append(filling.small_gap_warning(nocc, isolation))
         return info
+
+    def gap_floor(self) -> float:
+        value = self.params.get("gap_floor_meV")
+        return filling.GAP_FLOOR_EV if value is None else max(float(value), 0.0) / 1e3
+
+    def classify(self, edges: BandEdges, spacing: float) -> Dict[str, Any]:
+        """``classify_gap`` with this run's electron count and refined band edges;
+        ``spacing`` is the sampled mesh step (fractional)."""
+
+        def refine(nocc: int) -> Dict[str, Any]:
+            tasks = 3 * filling.REFINE_STARTS
+            workers, _ = self.parallel(
+                f"gap refinement, {nocc} bands", 1, tasks, chunk=1
+            )
+            return filling.refine_edges(
+                _energies,
+                edges,
+                nocc,
+                self.periodic,
+                spacing,
+                run=lambda items: _pmap(_w_refine, items, workers),
+            )
+
+        tolerance = float(self.params.get("fermi_tolerance_eV") or 0.02)
+        info = classify_gap(
+            edges,
+            tolerance,
+            self.params.get("occupied_bands"),
+            neutral=self.electron_count(),
+            refine=refine,
+            gap_floor=self.gap_floor(),
+        )
+        self.warnings.extend(filling.filling_warnings(info, tolerance))
+        return info
+
+    def electron_count(self) -> Optional[Dict[str, Any]]:
+        """The filling the DFT run's NELECT implies (``neutral_filling``), once;
+        None when the submitter passed no NELECT."""
+        if not hasattr(self, "_electron_count"):
+            self._electron_count = None
+            if self.params.get("nelect") is not None:
+                eig = None
+                if os.path.exists(EIG_FILENAME):
+                    with open(EIG_FILENAME) as handle:
+                        eig = handle.read()
+                    self._record_input(EIG_FILENAME)
+                with open(WIN_FILENAME) as handle:
+                    win_text = handle.read()
+                self._electron_count = filling.neutral_filling(
+                    float(self.params["nelect"]),
+                    self.spinors,
+                    eig,
+                    self.win,
+                    win_text,
+                    _energies,
+                    self.fermi,
+                    float(self.params.get("validation_warn_meV") or 5.0) / 1e3,
+                )
+        return self._electron_count
 
     def add_output(self, path: str, title: str, kind: str) -> None:
         self.outputs.append({"path": path, "title": title, "kind": kind})
@@ -3708,11 +3651,7 @@ def run_bands(ctx: Context) -> None:
         if species_hist is not None
         else None
     )
-    gap = classify_gap(
-        edges,
-        float(params.get("fermi_tolerance_eV") or 0.02),
-        params.get("occupied_bands"),
-    )
+    gap = ctx.classify(edges, 1.0 / max(mesh_div[ax] for ax in ctx.periodic))
     # Interpolated to E_F itself: no bin centre need sit on it.
     gap["dos_at_fermi_per_eV"] = float(np.interp(0.0, centers, dos))
     if outside:
@@ -3970,10 +3909,8 @@ def run_topology(ctx: Context) -> None:
         return
     if not occupation.get("isolated"):
         topo["applicable"] = False
-        topo["reason"] = (
-            f"Bands {nocc} and {nocc + 1} touch somewhere in the Brillouin zone "
-            f"(smallest direct gap {occupation.get('isolation_meV', 0):.2f} meV): "
-            "invariants of a non-isolated band set are undefined."
+        topo["reason"] = filling.not_isolated_reason(
+            nocc, occupation, ctx.params.get("isolation_threshold_meV")
         )
         return
     topo["applicable"] = True
@@ -3996,61 +3933,30 @@ def run_topology(ctx: Context) -> None:
             "Z2 forced on without Kramers degeneracy: it is not a well-defined invariant here."
         )
 
-    loop_n = int(params.get("loop_points") or 81)
-    base_t = int(params.get("transverse_points") or 61)
     z2_by_plane: Dict[Tuple[int, float], Optional[int]] = {}
     for fixed, value in _planes(ctx):
-        a, b = plane_axes(fixed)
-        _STATE["boundary_phase"] = np.exp(-2j * np.pi * ctx.orb_red[:, a])
-        n_t = base_t + (base_t % 2)  # even, so t = 0.5 is sampled
+        loop = _plane_wilson(ctx, fixed, value, nocc, want_z2)
+        a, b, ts, chern, z2 = (
+            loop["a"],
+            loop["b"],
+            loop["ts"],
+            loop["chern"],
+            loop["z2"],
+        )
+        phases, wcc = loop["phases"], loop["wcc"]
         record: Dict[str, Any] = {
             "fixed_axis": fixed,
             "value": value,
             "loop_axis": a,
             "transverse_axis": b,
+            # An unconverged winding is no integer: the raw value says how far off.
+            "chern": int(round(chern)) if loop["converged"] else None,
+            "chern_raw": chern,
+            "max_phase_step": loop["max_step"],
+            "converged": loop["converged"],
+            "transverse_points": loop["n_t"],
+            "loop_points": loop["loop_n"],
         }
-        for attempt in range(int(params.get("max_refinements") or 0) + 1):
-            ts = np.arange(n_t) / n_t
-            tasks = []
-            for t in ts:
-                loop = np.zeros((loop_n, 3))
-                loop[:, a] = np.arange(loop_n) / loop_n
-                loop[:, b] = t
-                loop[:, fixed] = value
-                tasks.append((loop, nocc))
-            # A loop is one task: its points cannot be split across workers.
-            workers, _ = ctx.parallel(
-                f"Wilson loops, k{fixed + 1}={value:g}",
-                3,
-                n_t * loop_n,
-                chunk=loop_n,
-            )
-            results = _pmap(_w_wilson, tasks, workers)
-            phases = np.array([r[0] for r in results])
-            wcc = np.array([r[1] for r in results])
-            chern, max_step = chern_from_phases(phases)
-            z2 = None
-            on_trim_plane = abs(value) < 1e-9 or abs(value - 0.5) < 1e-9
-            if want_z2 and on_trim_plane:
-                z2 = z2_from_wcc(
-                    wcc[: n_t // 2 + 1], float(params.get("z2_pos_tol") or 0.01)
-                )
-            converged = max_step < np.pi / 2 and abs(chern - round(chern)) < 0.05
-            if converged and not (z2 and z2["ambiguous"]):
-                break
-            if attempt < int(params.get("max_refinements") or 0):
-                ctx.log(
-                    f"plane k{fixed + 1}={value}: refining transverse sampling ({n_t} -> {2 * n_t})"
-                )
-                n_t *= 2
-        record.update(
-            chern=int(round(chern)),
-            chern_raw=chern,
-            max_phase_step=max_step,
-            converged=bool(converged),
-            transverse_points=int(n_t),
-            loop_points=loop_n,
-        )
         if z2 is not None:
             record["z2"] = z2["z2"]
             record["z2_ambiguous"] = z2["ambiguous"]
@@ -4090,6 +3996,79 @@ def run_topology(ctx: Context) -> None:
         topo["z2_indices"] = indices
     elif want_z2 and topo["planes"]:
         topo["z2_indices"] = {"nu": topo["planes"][0].get("z2")}
+
+
+def _plane_wilson(
+    ctx: Context, fixed: int, value: float, nocc: int, want_z2: bool = False
+) -> Dict[str, Any]:
+    """Wilson loops along one plane's loop axis, with loops added where the
+    Berry phase jumps (``steep_midpoints``) for up to ``max_refinements``
+    rounds, until the winding converges: a small gap's flux sits in a strip far
+    narrower than the uniform spacing."""
+    params = ctx.params
+    a, b = plane_axes(fixed)
+    _STATE["boundary_phase"] = np.exp(-2j * np.pi * ctx.orb_red[:, a])
+    loop_n = int(params.get("loop_points") or 81)
+    base_t = int(params.get("transverse_points") or 61)
+    rounds = int(params.get("max_refinements") or 0)
+    on_trim_plane = abs(value) < 1e-9 or abs(value - 0.5) < 1e-9
+    ts = np.arange(base_t + (base_t % 2)) / (base_t + (base_t % 2))
+    phases, wcc = _wilson_at(ctx, fixed, value, ts, loop_n, nocc)
+    for attempt in range(rounds + 1):
+        chern, max_step = chern_from_phases(phases)
+        z2 = None
+        if want_z2 and on_trim_plane:
+            z2 = z2_from_wcc(
+                wcc[ts <= 0.5 + 1e-12], float(params.get("z2_pos_tol") or 0.01)
+            )
+        converged = max_step < np.pi / 2 and abs(chern - round(chern)) < 0.05
+        # Refined on to pi/4, for margin: a peak centred on a loop splits its
+        # flux into two steps of about pi/2.
+        settled = converged and max_step < np.pi / 4
+        if (settled and not (z2 and z2["ambiguous"])) or attempt == rounds:
+            break
+        extra = filling.steep_midpoints(
+            ts, phases, everywhere=bool(z2 and z2["ambiguous"])
+        )
+        if not len(extra):
+            break
+        ctx.log(f"plane k{fixed + 1}={value}: {len(extra)} loops where the phase jumps")
+        more, more_wcc = _wilson_at(ctx, fixed, value, extra, loop_n, nocc)
+        order = np.argsort(np.concatenate([ts, extra]), kind="stable")
+        ts = np.concatenate([ts, extra])[order]
+        phases = np.concatenate([phases, more])[order]
+        wcc = np.concatenate([wcc, more_wcc])[order]
+    return {
+        "a": a,
+        "b": b,
+        "ts": ts,
+        "phases": phases,
+        "wcc": wcc,
+        "chern": chern,
+        "max_step": max_step,
+        "converged": bool(converged),
+        "n_t": int(len(ts)),
+        "loop_n": loop_n,
+        "z2": z2,
+    }
+
+
+def _wilson_at(ctx, fixed, value, ts, loop_n, nocc) -> Tuple[np.ndarray, np.ndarray]:
+    """Berry phases and Wannier charge centres of the loops at transverse ``ts``."""
+    a, b = plane_axes(fixed)
+    tasks = []
+    for t in ts:
+        loop = np.zeros((loop_n, 3))
+        loop[:, a] = np.arange(loop_n) / loop_n
+        loop[:, b] = t
+        loop[:, fixed] = value
+        tasks.append((loop, nocc))
+    # A loop is one task: its points cannot be split across workers.
+    workers, _ = ctx.parallel(
+        f"Wilson loops, k{fixed + 1}={value:g}", 3, len(ts) * loop_n, chunk=loop_n
+    )
+    results = _pmap(_w_wilson, tasks, workers)
+    return np.array([r[0] for r in results]), np.array([r[1] for r in results])
 
 
 def _plot_wcc(ctx, name, fixed, value, a, b, ts, wcc, z2) -> None:
@@ -4135,8 +4114,9 @@ def run_berry(ctx: Context) -> None:
     mode = str(params.get("occupation") or "auto").lower()
     occupation = ctx.resolve_occupation()
     nocc = occupation.get("n_occ")
+    gapped = bool(nocc and occupation.get("isolated"))
     if mode == "auto":
-        mode = "bands" if nocc and occupation.get("isolated") else "fermi"
+        mode = "bands" if gapped else "fermi"
     if mode == "bands" and not nocc:
         raise PythtbError(
             ERR_BAD_PARAMS, "occupation='bands' needs a gapped model or occupied_bands"
@@ -4173,12 +4153,6 @@ def run_berry(ctx: Context) -> None:
         berry["chern_kubo"] = integral
         distance = abs(integral - round(integral))
         berry["chern_kubo_integer_distance"] = distance
-        if distance > CHERN_INTEGER_TOL:
-            ctx.warnings.append(
-                f"the Kubo Chern number {integral:.3f} is {distance:.3f} from an "
-                f"integer: a small gap is under-resolved on the {n}x{n} mesh "
-                "(raise berry_mesh)"
-            )
     else:
         berry["fermi_sea_integral_e2_h"] = integral
         berry["sigma_xy_e2_h"] = -integral
@@ -4190,6 +4164,21 @@ def run_berry(ctx: Context) -> None:
         )
     omega_cart = omega / plane_area
     berry["omega_cart_max_A2"] = float(np.abs(omega_cart).max())
+    # The Wilson loop's winding is the integer the Kubo integral must reach.
+    wilson = (
+        _plane_wilson(ctx, fixed, value, nocc) if mode == "bands" and gapped else None
+    )
+    checks, notes = filling.curvature_checks(
+        mode,
+        integral,
+        omega,
+        berry["omega_cart_max_A2"],
+        [float(np.linalg.norm(ctx.recip[ax])) for ax in (a, b)],
+        wilson,
+        gapped and mode == "fermi",
+    )
+    berry.update(checks)
+    ctx.warnings.extend(notes)
     metric = None
     if "metric_trace" in parts[0]:
         metric = np.concatenate([p["metric_trace"] for p in parts]).reshape(n, n)
@@ -4535,7 +4524,7 @@ ANTI_HERMITIAN_WARN = 0.15
 def _qgeom_kernel():
     """The numpy kernel: the package module in the backend, the staged copy on HPC."""
     try:
-        from . import pythtb_qgeom as kernel  # type: ignore[no-redef]
+        from engines import pythtb_qgeom as kernel  # type: ignore[no-redef]
     except ImportError:
         import _pythtb_qgeom as kernel  # type: ignore[no-redef]
     return kernel
@@ -4915,11 +4904,13 @@ def run_qgeom(ctx: Context) -> None:
     path = _qgeom_path_points(ctx, kernel, frame)
     parallel = _QgeomParallel(ctx, ctx.n_orb)
     budget = float(params.get("time_budget_s") or 0) or None
+    count = None if params.get("occupied_bands") else ctx.electron_count()
+    neutral = count["n_occ"] if count and count.get("verified") else None
     res = kernel.adaptive_response(
         primary,
         mu_out=mu_out,
         temperatures_K=temps,
-        occupied_bands=params.get("occupied_bands"),
+        occupied_bands=params.get("occupied_bands") or neutral,
         insulator_min_gap=float(params.get("insulator_min_gap_meV") or 0.1) * 1e-3,
         deg_tol=float(params.get("degeneracy_tol_meV") or 0.001) * 1e-3,
         tolerance=float(params.get("qgeom_tolerance") or 1e-3),
@@ -4935,6 +4926,11 @@ def run_qgeom(ctx: Context) -> None:
         log=ctx.log,
         parallel=parallel,
         extra_kfrac=path["kpoints"],
+    )
+    res["occupation"]["source"] = (
+        "occupied_bands"
+        if params.get("occupied_bands")
+        else ("electron_count" if neutral else "count_at_EF")
     )
     res["dipole_sources"] = _qgeom_dipole_sources(
         ctx, kernel, res, primary, parallel, mu_out
@@ -5175,9 +5171,7 @@ def _qgeom_summary(
         "position": position,
         "electron_count": {
             "n_occ": n_occ,
-            "source": (
-                "occupied_bands" if params.get("occupied_bands") else "count_at_EF"
-            ),
+            "source": occ["source"],
             "count_at_EF": occ["count_at_EF"],
             "gap_at_gamma_meV": (
                 (occ["gap_at_gamma"] * 1e3)
@@ -5543,8 +5537,12 @@ def run(params_path: str = PARAMS_FILENAME) -> int:
         results["provenance"]["scipy"] = _package_version("scipy")
         results["provenance"]["matplotlib"] = _package_version("matplotlib")
         results["provenance"]["numeric_environment"] = numeric_environment()
-        if os.path.exists(QGEOM_MODULE_FILENAME):
-            results["provenance"]["qgeom_sha256"] = sha256_file(QGEOM_MODULE_FILENAME)
+        for key, name in (
+            ("qgeom_sha256", QGEOM_MODULE_FILENAME),
+            ("occupation_sha256", OCCUPATION_MODULE_FILENAME),
+        ):
+            if os.path.exists(name):
+                results["provenance"][key] = sha256_file(name)
         os.makedirs(OUT_DIR, exist_ok=True)
         ctx = Context(params, log)
         results["step_type"] = ctx.step

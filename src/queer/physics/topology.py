@@ -55,6 +55,21 @@ def chern_from_phases(phases) -> tuple[float, float]:
     return float(-steps.sum() / (2.0 * np.pi)), float(np.abs(steps).max())
 
 
+def steep_midpoints(transverse, phases, everywhere: bool = False) -> np.ndarray:
+    """Midpoints of the transverse intervals whose Berry phase steps by pi/4 or more.
+
+    The intervals are periodic (the last closes on t = 1); ``everywhere`` takes
+    every interval, as an ambiguous Z2 flow wants a denser half plane. Intervals
+    already narrower than 1e-7 are left alone. A small gap's flux sits in a
+    strip far narrower than a uniform spacing: loops go where it is.
+    """
+    t = np.asarray(transverse, dtype=float)
+    upper = np.append(t[1:], 1.0 + t[0])
+    steps = wrap_phase(np.diff(np.append(phases, phases[0])))
+    pick = (upper - t > 1e-7) & (everywhere | (np.abs(steps) >= np.pi / 4))
+    return np.mod(0.5 * (t + upper)[pick], 1.0)
+
+
 def largest_gap_midpoint(centres) -> tuple[float, float]:
     """Midpoint and width of the largest gap between centres on the unit circle."""
     x = np.sort(np.mod(np.asarray(centres, float), 1.0))

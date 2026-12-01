@@ -3,16 +3,30 @@
  "status": "ok",
  "step_type": "PYTHTB_TOPOLOGY",
  "provenance": {
-  "core_sha256": "56fda912ba570e2293b3a9b4bf20d11038c64efa5d2f192c8ac03c615034e215",
+  "core_sha256": "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963",
   "params_sha256": "1c8d434b8cfd433902e443dbdc9752338bd48a6d8ef6c0c7038f1541de56716a",
   "python": "3.12.12",
-  "numpy": "2.5.3",
+  "numpy": "2.4.6",
   "host": "golden",
   "cpus": 16,
-  "memory_available_bytes": 19649597440,
+  "memory_available_bytes": 22357712896,
   "pythtb": "2.0.2",
-  "scipy": "1.18.1",
-  "matplotlib": "3.11.2",
+  "scipy": "1.18.0",
+  "matplotlib": "3.11.0",
+  "numeric_environment": {
+   "python": "3.12.12",
+   "numpy": "2.4.6",
+   "scipy": "1.18.0",
+   "machine": "x86_64",
+   "simd": [
+    "AVX512_ICL",
+    "X86_V3",
+    "X86_V4"
+   ],
+   "blas": null,
+   "openblas_coretype": null
+  },
+  "occupation_sha256": "b33c33c5561074ce1d0d0fc9f0c7520b8788b3e949e2331f3acc9383ac204df0",
   "inputs": {
    "wannier90.win": {
     "bytes": 288,
@@ -57,16 +71,32 @@
     "processes": 1
    },
    {
+    "stage": "gap refinement, 2 bands",
+    "k_points": 12,
+    "chunk": 1,
+    "tasks": 12,
+    "workers": 1,
+    "processes": 1
+   },
+   {
     "stage": "Wilson loops, k3=0",
     "k_points": 252,
     "chunk": 21,
     "tasks": 12,
     "workers": 1,
     "processes": 1
+   },
+   {
+    "stage": "Wilson loops, k3=0",
+    "k_points": 84,
+    "chunk": 21,
+    "tasks": 4,
+    "workers": 1,
+    "processes": 1
    }
   ],
-  "wall_seconds": 0.43,
-  "peak_rss_bytes": 98328576,
+  "wall_seconds": 0.51,
+  "peak_rss_bytes": 115380224,
   "peak_worker_rss_bytes": 0
  },
  "citation": "T. Cole, S. Coh and D. Vanderbilt, Python Tight Binding (PythTB), doi:10.5281/zenodo.12721315",
@@ -181,27 +211,29 @@
    "n_occ_source": "auto",
    "metal": false,
    "n_occ": 2,
-   "gap_eV": 0.8676914536718972,
-   "direct_gap_eV": 0.8676914536718972,
+   "gap_eV": 0.8676914536718963,
+   "gap_sampled_eV": 0.8676914536718972,
+   "gap_refined": true,
+   "direct_gap_eV": 0.8676914536718963,
    "direct_gap_k": [
+    0.33333333333333337,
     0.6666666666666666,
-    0.3333333333333333,
     0.0
    ],
-   "is_direct": true,
+   "is_direct": false,
    "vbm_eV": -0.5588457268119892,
-   "cbm_eV": 0.30884572685990797,
+   "cbm_eV": 0.308845726859907,
    "vbm_k": [
     0.6666666666666666,
     0.3333333333333333,
     0.0
    ],
    "cbm_k": [
+    0.33333333333333337,
     0.6666666666666666,
-    0.3333333333333333,
     0.0
    ],
-   "isolation_meV": 867.6914536718972,
+   "isolation_meV": 867.6914536718963,
    "isolated": true
   },
   "planes": [
@@ -211,10 +243,10 @@
     "loop_axis": 0,
     "transverse_axis": 1,
     "chern": 0,
-    "chern_raw": -0.0,
-    "max_phase_step": 1.336736958343658,
+    "chern_raw": -7.067899292141149e-17,
+    "max_phase_step": 0.6912067154183799,
     "converged": true,
-    "transverse_points": 12,
+    "transverse_points": 16,
     "loop_points": 21,
     "z2": 1,
     "z2_ambiguous": false,

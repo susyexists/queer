@@ -236,15 +236,22 @@ def test_bands_mode_gives_the_kubo_chern_number_bounded_by_the_quantum_weight(tm
         "chern_kubo_integer_distance",
         "conventions",
         "omega_cart_max_A2",
+        "largest_cell_share_e2_h",
+        "resolving_mesh",
+        "chern_wilson",
+        "chern_wilson_raw",
+        "chern_wilson_converged",
+        "chern_kubo_converged",
         "quantum_weight",
         "quantum_weight_bound_ok",
         "path_file",
     ]
+    assert berry["chern_wilson"] == chern and berry["chern_kubo_converged"] is True
     assert berry["chern_kubo"] == pytest.approx(chern, abs=1e-3)
     assert berry["chern_kubo_integer_distance"] == pytest.approx(abs(berry["chern_kubo"] - chern), abs=1e-15)
     assert berry["quantum_weight"] >= abs(chern) - 1e-3 and berry["quantum_weight_bound_ok"] is True
     assert berry["conventions"] == dict(BERRY_CONVENTIONS)
-    assert "chern_kubo_not_integer" not in document["warning_codes"]
+    assert "chern_kubo_unconverged" not in document["warning_codes"]
     assert outputs(document) == BANDS_OUTPUTS
     plane = read_out(tmp_path, "berry_k3_0.json")
     assert list(plane) == ["k_frac", "omega_reduced", "omega_cart_A2", "metric_trace_A2"]
@@ -283,17 +290,21 @@ def test_bands_mode_needs_an_occupied_set(tmp_path):
     assert "berry" not in document
 
 
-def test_a_coarse_mesh_warns_that_the_chern_number_is_not_an_integer(tmp_path):
+def test_a_coarse_mesh_says_the_kubo_integral_has_not_reached_the_wilson_integer(tmp_path):
     write_model(tmp_path, haldane(staggered=0.2))
     code, document = run_berry(tmp_path, berry_mesh=3, quantum_metric=False, path_curvature=False)
     assert code == EXIT_OK
     berry = document["berry"]
     distance = berry["chern_kubo_integer_distance"]
     assert distance > 0.05 and "quantum_weight" not in berry
-    assert document["warning_codes"][-1] == "chern_kubo_not_integer"
+    assert berry["chern_wilson_converged"] is True and berry["chern_kubo_converged"] is False
+    assert document["warning_codes"][-1] == "chern_kubo_unconverged"
+    need = berry["resolving_mesh"]
     assert document["warnings"][-1] == (
-        f"the Kubo Chern number {berry['chern_kubo']:.3f} is {distance:.3f} from an integer: a small gap "
-        "is under-resolved on the 3x3 mesh (raise berry_mesh)"
+        f"the Kubo integral {berry['chern_kubo']:+.3f} has not converged to the Wilson-loop Chern "
+        f"number {berry['chern_wilson']:+d} on the 3x3 mesh: the curvature peak "
+        f"({berry['omega_cart_max_A2']:.3g} Å²) is narrower than the mesh step; about "
+        f"{need}x{need} would resolve it"
     )
     assert [path for path, _, _ in outputs(document)] == ["Out/berry_k3_0.json", "Out/berry_k3_0.png"]
 

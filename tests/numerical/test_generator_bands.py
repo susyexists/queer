@@ -30,6 +30,8 @@ INSULATOR_KEYS = {
     "metal",
     "n_occ",
     "gap_eV",
+    "gap_sampled_eV",
+    "gap_refined",
     "direct_gap_eV",
     "direct_gap_k",
     "is_direct",

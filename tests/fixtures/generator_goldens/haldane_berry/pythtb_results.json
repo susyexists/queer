@@ -3,16 +3,30 @@
  "status": "ok",
  "step_type": "PYTHTB_BERRY",
  "provenance": {
-  "core_sha256": "56fda912ba570e2293b3a9b4bf20d11038c64efa5d2f192c8ac03c615034e215",
+  "core_sha256": "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963",
   "params_sha256": "16f274c3cea1e559bd0b004a2efb3d1e025bbba231a45994ccbfe31a79ff73de",
   "python": "3.12.12",
-  "numpy": "2.5.3",
+  "numpy": "2.4.6",
   "host": "golden",
   "cpus": 16,
-  "memory_available_bytes": 19682365440,
+  "memory_available_bytes": 22696775680,
   "pythtb": "2.0.2",
-  "scipy": "1.18.1",
-  "matplotlib": "3.11.2",
+  "scipy": "1.18.0",
+  "matplotlib": "3.11.0",
+  "numeric_environment": {
+   "python": "3.12.12",
+   "numpy": "2.4.6",
+   "scipy": "1.18.0",
+   "machine": "x86_64",
+   "simd": [
+    "AVX512_ICL",
+    "X86_V3",
+    "X86_V4"
+   ],
+   "blas": null,
+   "openblas_coretype": null
+  },
+  "occupation_sha256": "b33c33c5561074ce1d0d0fc9f0c7520b8788b3e949e2331f3acc9383ac204df0",
   "inputs": {
    "wannier90.win": {
     "bytes": 288,
@@ -57,10 +71,26 @@
     "processes": 1
    },
    {
+    "stage": "gap refinement, 1 bands",
+    "k_points": 12,
+    "chunk": 1,
+    "tasks": 12,
+    "workers": 1,
+    "processes": 1
+   },
+   {
     "stage": "Berry curvature (bands), k3=0",
     "k_points": 144,
     "chunk": 144,
     "tasks": 1,
+    "workers": 1,
+    "processes": 1
+   },
+   {
+    "stage": "Wilson loops, k3=0",
+    "k_points": 5022,
+    "chunk": 81,
+    "tasks": 62,
     "workers": 1,
     "processes": 1
    },
@@ -73,8 +103,8 @@
     "processes": 1
    }
   ],
-  "wall_seconds": 0.54,
-  "peak_rss_bytes": 101957632,
+  "wall_seconds": 0.66,
+  "peak_rss_bytes": 117596160,
   "peak_worker_rss_bytes": 0
  },
  "citation": "T. Cole, S. Coh and D. Vanderbilt, Python Tight Binding (PythTB), doi:10.5281/zenodo.12721315",
@@ -194,15 +224,17 @@
    "n_occ_source": "auto",
    "metal": false,
    "n_occ": 1,
-   "gap_eV": 1.1588457268119894,
-   "direct_gap_eV": 1.1588457268119894,
+   "gap_eV": 1.1588457268119892,
+   "gap_sampled_eV": 1.1588457268119894,
+   "gap_refined": true,
+   "direct_gap_eV": 1.1588457268119892,
    "direct_gap_k": [
     0.6666666666666666,
     0.3333333333333333,
     0.0
    ],
    "is_direct": true,
-   "vbm_eV": -0.5794228634059948,
+   "vbm_eV": -0.5794228634059946,
    "cbm_eV": 0.5794228634059946,
    "vbm_k": [
     0.6666666666666666,
@@ -214,7 +246,7 @@
     0.3333333333333333,
     0.0
    ],
-   "isolation_meV": 1158.8457268119894,
+   "isolation_meV": 1158.8457268119892,
    "isolated": true
   },
   "mesh": 12,
@@ -226,6 +258,12 @@
    "sigma_xy": "-(e^2/h) (1/2pi) sum_n int f_n Omega_n d^2k, carrier charge -e (-(e^2/h) C in a gap)"
   },
   "omega_cart_max_A2": 1.1169661496007703,
+  "largest_cell_share_e2_h": 0.05627645811057265,
+  "resolving_mesh": 33,
+  "chern_wilson": -1,
+  "chern_wilson_raw": -1.0,
+  "chern_wilson_converged": true,
+  "chern_kubo_converged": true,
   "quantum_weight": 1.098660206544932,
   "quantum_weight_bound_ok": true,
   "path_file": "Out/berry_path.json"

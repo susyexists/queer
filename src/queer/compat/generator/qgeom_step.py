@@ -588,11 +588,14 @@ def run_qgeom(ctx: WannierStepContext) -> None:
     replay_vertices = params.get("qgeom_replay_vertices")
     time_stop = bool(params.get("qgeom_time_stop", True)) and replay_vertices is None
     deadline = (time.time() + budget) if (budget and time_stop) else None
+    # The charge-neutral filling, as the other steps take it.
+    count = None if params.get("occupied_bands") else ctx.electron_count()
+    neutral = count["n_occ"] if count and count.get("verified") else None
     res = obs.adaptive_response(
         primary,
         mu_out=mu_out,
         temperatures_K=temps,
-        occupied_bands=params.get("occupied_bands"),
+        occupied_bands=params.get("occupied_bands") or neutral,
         insulator_min_gap=float(params.driver_value("insulator_min_gap_meV", 0.1)) * 1e-3,
         deg_tol=float(params.driver_value("degeneracy_tol_meV", 0.001)) * 1e-3,
         tolerance=float(params.driver_value("qgeom_tolerance", 1e-3)),
@@ -609,6 +612,9 @@ def run_qgeom(ctx: WannierStepContext) -> None:
         log=ctx.log,
         parallel=parallel,
         extra_kfrac=path["kpoints"],
+    )
+    res["occupation"]["source"] = (
+        "occupied_bands" if params.get("occupied_bands") else ("electron_count" if neutral else "count_at_EF")
     )
     res["dipole_sources"] = qgeom_dipole_sources(ctx, res, primary, parallel, mu_out)
     summary = qgeom_summary(ctx, res, full is not None, position, diag, primary, frame, path, mu_out, t_start)
@@ -827,7 +833,7 @@ def qgeom_summary(
         "position": position,
         "electron_count": {
             "n_occ": n_occ,
-            "source": ("occupied_bands" if params.get("occupied_bands") else "count_at_EF"),
+            "source": occ["source"],
             "count_at_EF": occ["count_at_EF"],
             "gap_at_gamma_meV": (
                 (occ["gap_at_gamma"] * 1e3) if occ.get("gap_at_gamma") is not None else None

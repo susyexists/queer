@@ -21,6 +21,7 @@ import numpy as np
 
 from ...physics.slab import edge_cells_used
 from ...physics.topology import chern_from_phases, largest_gap_midpoint
+from . import occupation
 
 DEFAULT_WINDOW_EV = 2.0
 DOS_AT_FERMI_RULES = ("linear_interpolation", "first_nonnegative_bin")
@@ -225,127 +226,9 @@ def band_deviation(model_bands, reference, window: tuple[float, float] | None) -
 # ---------------------------------------------------------------------------
 
 
-class BandEdges:
-    """Running per-band extrema, Fermi-level occupation counts and direct gaps over k-chunks.
-
-    Energies are relative to E_F; a level below 0 counts as occupied.
-    """
-
-    def __init__(self, n_bands: int):
-        self.minimum = np.full(n_bands, np.inf)
-        self.maximum = np.full(n_bands, -np.inf)
-        self.argmin = np.zeros((n_bands, 3))
-        self.argmax = np.zeros((n_bands, 3))
-        self.direct = np.full(max(n_bands - 1, 0), np.inf)
-        self.direct_at = np.zeros((max(n_bands - 1, 0), 3))
-        self.count_min = n_bands
-        self.count_max = 0
-        self.n_k = 0
-
-    def add(self, kpts, energies) -> None:
-        """Fold in sorted energies (Nk, n_bands) at fractional ``kpts`` (Nk, 3)."""
-        kpts = np.asarray(kpts, float)
-        energies = np.asarray(energies, float).reshape(len(kpts), -1)
-        if not len(kpts):
-            return
-        low = energies.argmin(axis=0)
-        high = energies.argmax(axis=0)
-        bands = np.arange(energies.shape[1])
-        candidate_min = energies[low, bands]
-        candidate_max = energies[high, bands]
-        better = candidate_min < self.minimum
-        self.minimum[better] = candidate_min[better]
-        self.argmin[better] = kpts[low[better]]
-        better = candidate_max > self.maximum
-        self.maximum[better] = candidate_max[better]
-        self.argmax[better] = kpts[high[better]]
-        if energies.shape[1] > 1:
-            gaps = np.diff(energies, axis=1)
-            at = gaps.argmin(axis=0)
-            candidate = gaps[at, np.arange(gaps.shape[1])]
-            better = candidate < self.direct
-            self.direct[better] = candidate[better]
-            self.direct_at[better] = kpts[at[better]]
-        counts = (energies < 0.0).sum(axis=1)
-        self.count_min = min(self.count_min, int(counts.min()))
-        self.count_max = max(self.count_max, int(counts.max()))
-        self.n_k += len(kpts)
-
-    def merge(self, other: BandEdges) -> None:
-        """Fold in another accumulator; ties keep this one's k-points."""
-        better = other.minimum < self.minimum
-        self.minimum[better] = other.minimum[better]
-        self.argmin[better] = other.argmin[better]
-        better = other.maximum > self.maximum
-        self.maximum[better] = other.maximum[better]
-        self.argmax[better] = other.argmax[better]
-        better = other.direct < self.direct
-        self.direct[better] = other.direct[better]
-        self.direct_at[better] = other.direct_at[better]
-        self.count_min = min(self.count_min, other.count_min)
-        self.count_max = max(self.count_max, other.count_max)
-        self.n_k += other.n_k
-
-
-def classify_gap(
-    edges: BandEdges, fermi_tolerance: float, occupied_bands: int | None = None
-) -> dict[str, Any]:
-    """Insulator or metal, the occupied band count and the gap, from accumulated band edges.
-
-    E_F (the energy zero) need not sit mid-gap. A global gap above 1 meV counts
-    when E_F lies within ``fermi_tolerance`` of it, the most central such gap
-    winning, or when ``occupied_bands`` names the count (1..N-1).
-    """
-    n = len(edges.minimum)
-    result: dict[str, Any] = {"n_bands": n, "k_points_sampled": int(edges.n_k)}
-    chosen = None
-    if occupied_bands is not None:
-        count = int(occupied_bands)
-        if not 0 < count < n:
-            raise ValueError(f"occupied_bands={count} must lie between 1 and {n - 1}")
-        chosen = count
-        result["n_occ_source"] = "user"
-    else:
-        best = None
-        for count in range(1, n):
-            low, high = edges.maximum[count - 1], edges.minimum[count]
-            if high - low <= 1e-3:
-                continue
-            if low - fermi_tolerance <= 0.0 <= high + fermi_tolerance:
-                score = min(0.0 - low, high - 0.0)
-                if best is None or score > best[0]:
-                    best = (score, count)
-        if best is not None:
-            chosen = best[1]
-            result["n_occ_source"] = "auto"
-    if chosen is None:
-        crossing = [int(b) for b in range(n) if edges.minimum[b] < 0.0 < edges.maximum[b]]
-        result.update(
-            metal=True,
-            n_occ=None,
-            gap_eV=None,
-            bands_crossing_fermi=crossing,
-            fermi_level_outside_model=bool(edges.maximum.max() < 0.0 or edges.minimum.min() > 0.0),
-        )
-        return result
-    count = chosen
-    low, high = float(edges.maximum[count - 1]), float(edges.minimum[count])
-    direct = float(edges.direct[count - 1]) if count - 1 < len(edges.direct) else None
-    vbm_k = edges.argmax[count - 1].tolist()
-    cbm_k = edges.argmin[count].tolist()
-    result.update(
-        metal=high - low <= 1e-3,
-        n_occ=int(count),
-        gap_eV=float(high - low),
-        direct_gap_eV=direct,
-        direct_gap_k=edges.direct_at[count - 1].tolist() if direct is not None else None,
-        is_direct=bool(np.allclose(vbm_k, cbm_k, atol=1e-6)),
-        vbm_eV=low,
-        cbm_eV=high,
-        vbm_k=vbm_k,
-        cbm_k=cbm_k,
-    )
-    return result
+# The band edges and the gap classification are the driver's occupation rules.
+BandEdges = occupation.BandEdges
+classify_gap = occupation.classify_gap
 
 
 def dos_energy_grid(energies, step: float, margin: float = 2.0) -> np.ndarray:

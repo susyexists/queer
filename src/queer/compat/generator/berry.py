@@ -15,9 +15,14 @@
   [0, 1) of the plane by :func:`~queer.observables.geometry.berry_plane`:
   ``omega_reduced`` = b_a . Omega . b_b with b = 2 pi inv(A)^T, whose sum over
   the mesh divided by n^2 2 pi is ``chern_kubo`` (bands, with its distance from
-  the nearest integer and a warning beyond 0.05) or ``fermi_sea_integral_e2_h``
-  with ``sigma_xy_e2_h`` its negative (fermi). Every result states the sign
-  conventions in ``berry.conventions`` and the largest |Omega| in Å²;
+  the nearest integer) or ``fermi_sea_integral_e2_h`` with ``sigma_xy_e2_h`` its
+  negative (fermi). Every result states the sign conventions in
+  ``berry.conventions`` and the largest |Omega| in Å²;
+- ``bands`` on an isolated set also winds Wilson loops over the plane
+  (adaptively refined, as TOPOLOGY's): ``chern_wilson`` is the integer the
+  Kubo integral must reach, and :func:`~occupation.curvature_checks` says when
+  it has not and which mesh would resolve the curvature peak; ``fermi`` says
+  when one mesh cell carries the integral;
 - with ``quantum_metric`` in ``bands`` mode, the in-plane trace of the
   finite-basis interband metric gives ``quantum_weight`` and whether it bounds
   |C| within 1e-6; in ``fermi`` mode the metric is skipped with a warning;
@@ -42,19 +47,18 @@ from typing import Any
 import numpy as np
 
 from ...observables.geometry import berry_plane
-from ...observables.topology import plane_kpoints, topology_planes
+from ...observables.topology import plane_kpoints, topology_planes, wilson_plane
 from ...physics.geometry import plane_flux, quantum_weight
 from ...physics.topology import plane_axes
+from . import occupation as filling
 from .estimators import k_distance, plane_frame
 from .plots import new_figure, save_figure, tick_marks
 from .results import (
     APPROXIMATION_NOTE,
     BERRY_CONVENTIONS,
-    CHERN_INTEGER_TOL,
     ERR_BAD_PARAMS,
     ERR_NUMERICAL,
     OUT_DIR,
-    WARN_CHERN_NOT_INTEGER,
     WARN_METRIC_SKIPPED,
     WARN_PATH_CURVATURE_SKIPPED,
     WARN_PLOT_SKIPPED,
@@ -90,12 +94,34 @@ def plane_file_stem(prefix: str, fixed: int, value: float) -> str:
     return f"{prefix}_k{fixed + 1}_{value:g}".replace(".", "p")
 
 
-def not_integer_warning(chern: float, distance: float, mesh: int) -> str:
-    """Why a Kubo Chern number away from an integer calls for a finer mesh."""
-    return (
-        f"the Kubo Chern number {chern:.3f} is {distance:.3f} from an integer: a small gap is "
-        f"under-resolved on the {mesh}x{mesh} mesh (raise berry_mesh)"
+def plane_wilson(context: WannierStepContext, fixed: int, value: float, occupied: int) -> dict[str, Any]:
+    """The Wilson-loop winding of the plane for the occupied set, adaptively refined as TOPOLOGY's."""
+    params = context.params
+    loop_points = int(params.driver_value("loop_points", 81))
+    transverse = int(params.driver_value("transverse_points", 61))
+    options = context.parallel(
+        f"Wilson loops, k{fixed + 1}={value:g}",
+        3,
+        (transverse + transverse % 2) * loop_points,
+        chunk=loop_points,
     )
+    try:
+        flow = wilson_plane(
+            context.model,
+            fixed,
+            value,
+            occupied_bands=occupied,
+            loop_points=loop_points,
+            transverse_points=transverse,
+            max_refinements=int(params.driver_value("max_refinements", 0)),
+            execution=options,
+            refinement="adaptive",
+        )
+    except ValueError as error:
+        raise RunnerError(
+            ERR_NUMERICAL, f"Wilson loops on the plane k{fixed + 1} = {value:g} failed: {error}"
+        ) from error
+    return {"chern": float(flow["chern_raw"]), "converged": bool(flow["converged"])}
 
 
 def plane_curvature(
@@ -132,8 +158,9 @@ def run_berry(context: WannierStepContext) -> None:
     mode = str(params.driver_value("occupation", "auto")).lower()
     occupation = context.resolve_occupation()
     occupied = occupation.get("n_occ")
+    gapped = bool(occupied and occupation.get("isolated"))
     if mode == "auto":
-        mode = "bands" if occupied and occupation.get("isolated") else "fermi"
+        mode = "bands" if gapped else "fermi"
     band_set: int | None = None
     if mode == "bands":
         if not occupied:
@@ -166,11 +193,8 @@ def run_berry(context: WannierStepContext) -> None:
         "approximation": APPROXIMATION_NOTE,
     }
     if mode == "bands":
-        distance = abs(integral - round(integral))
         berry["chern_kubo"] = integral
-        berry["chern_kubo_integer_distance"] = distance
-        if distance > CHERN_INTEGER_TOL:
-            record.warn(WARN_CHERN_NOT_INTEGER, not_integer_warning(integral, distance, mesh))
+        berry["chern_kubo_integer_distance"] = abs(integral - round(integral))
     else:
         berry["fermi_sea_integral_e2_h"] = integral
         berry["sigma_xy_e2_h"] = -integral
@@ -178,6 +202,21 @@ def run_berry(context: WannierStepContext) -> None:
     if params.get("quantum_metric") and mode != "bands":
         record.warn(WARN_METRIC_SKIPPED, METRIC_SKIPPED_WARNING)
     berry["omega_cart_max_A2"] = float(np.abs(omega_cart).max())
+    # The Wilson loop's winding is the integer the Kubo integral must reach.
+    wilson = plane_wilson(context, fixed, value, int(occupied)) if mode == "bands" and gapped else None
+    reciprocal = 2.0 * np.pi * np.linalg.inv(np.asarray(context.lattice, dtype=float)).T
+    checks, notes = filling.curvature_checks(
+        mode,
+        integral,
+        omega,
+        berry["omega_cart_max_A2"],
+        [float(np.linalg.norm(reciprocal[axis])) for axis in (a, b)],
+        wilson,
+        gapped and mode == "fermi",
+    )
+    berry.update(checks)
+    for note in notes:
+        record.warn(filling.warning_code(note), note)
     trace = None
     if metric:
         trace = np.asarray(plane_map["metric_trace"], dtype=float)

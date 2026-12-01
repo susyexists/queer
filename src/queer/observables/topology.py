@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..physics.topology import chern_from_phases, plane_axes, z2_from_wcc
+from ..physics.topology import chern_from_phases, plane_axes, steep_midpoints, z2_from_wcc
 from .geometry import wilson_loop
 from .result import ObservableResult
 
@@ -115,17 +115,29 @@ def wilson_plane(
     z2: bool = False,
     z2_pos_tol: float = 0.01,
     execution=None,
+    refinement: str = "doubling",
 ) -> ObservableResult:
     """WCC flow, Chern number and optional Z2 of the plane k_fixed = value.
 
     ``transverse_points`` is rounded up to an even count so t = 1/2 is sampled.
     The phase-winding Chern number is resolved when every Berry-phase step is
-    below pi/2 and C lies within ``CHERN_INTEGER_TOL`` of an integer; otherwise
-    the transverse sampling doubles, at most ``max_refinements`` times. Loops
-    already evaluated are reused, since a doubled grid contains the previous one.
+    below pi/2 and C lies within ``CHERN_INTEGER_TOL`` of an integer. Until it
+    is, at most ``max_refinements`` times:
+
+    - ``refinement="doubling"``: the transverse sampling doubles, reusing the
+      loops already evaluated;
+    - ``refinement="adaptive"``: loops go only into the intervals whose phase
+      steps by pi/4 or more (:func:`~queer.physics.topology.steep_midpoints`),
+      and refinement goes on until every step is below pi/4, for margin: a
+      small gap's flux sits in a strip far narrower than a uniform spacing,
+      which doubling never resolves.
+
     With ``z2`` on a time-reversal-invariant plane (value 0 or 1/2), the
-    largest-gap rule runs over t in [0, 1/2] and an ambiguous flow also refines.
+    largest-gap rule runs over t in [0, 1/2] and an ambiguous flow also refines
+    (every interval, when adaptive).
     """
+    if refinement not in ("doubling", "adaptive"):
+        raise ValueError("refinement must be 'doubling' or 'adaptive'")
     a, b = plane_axes(fixed_axis)
     value = float(value)
     if not np.isfinite(value):
@@ -152,14 +164,28 @@ def wilson_plane(
         return result["berry_phase"], result["phases"]
 
     n_t = loops_per_plane + loops_per_plane % 2
-    phases, centres = evaluate(np.arange(n_t) / n_t)
+    transverse_values = np.arange(n_t) / n_t
+    phases, centres = evaluate(transverse_values)
     attempts = 1
     while True:
         chern, max_step = chern_from_phases(phases)
-        flow = z2_from_wcc(centres[: n_t // 2 + 1], tolerance) if want_z2 else None
+        half = transverse_values <= 0.5 + 1e-12
+        flow = z2_from_wcc(centres[half], tolerance) if want_z2 else None
         converged = max_step < np.pi / 2 and abs(chern - round(chern)) < CHERN_INTEGER_TOL
-        if (converged and not (flow is not None and flow.ambiguous)) or attempts > refinements:
+        settled = converged and (refinement == "doubling" or max_step < np.pi / 4)
+        if (settled and not (flow is not None and flow.ambiguous)) or attempts > refinements:
             break
+        if refinement == "adaptive":
+            extra = steep_midpoints(transverse_values, phases, everywhere=flow is not None and flow.ambiguous)
+            if not len(extra):
+                break
+            added_phases, added_centres = evaluate(extra)
+            order = np.argsort(np.concatenate([transverse_values, extra]), kind="stable")
+            transverse_values = np.concatenate([transverse_values, extra])[order]
+            phases = np.concatenate([phases, added_phases])[order]
+            centres = np.concatenate([centres, added_centres])[order]
+            attempts += 1
+            continue
         n_t *= 2
         added_phases, added_centres = evaluate((np.arange(n_t) / n_t)[1::2])
         merged_phases = np.empty(n_t)
@@ -167,9 +193,10 @@ def wilson_plane(
         merged_phases[0::2], merged_phases[1::2] = phases, added_phases
         merged_centres[0::2], merged_centres[1::2] = centres, added_centres
         phases, centres = merged_phases, merged_centres
+        transverse_values = np.arange(n_t) / n_t
         attempts += 1
     arrays: dict[str, np.ndarray] = {
-        "transverse": np.arange(n_t) / n_t,
+        "transverse": transverse_values,
         "berry_phase": phases,
         "wcc": centres,
         "chern": np.asarray(int(round(chern))),
@@ -215,7 +242,8 @@ def wilson_plane(
             "loop_axis": a,
             "transverse_axis": b,
             "loop_points": loop_count,
-            "transverse_points": int(n_t),
+            "transverse_points": int(len(transverse_values)),
+            "refinement": refinement,
             "attempts": attempts,
             "occupied_bands": count,
             "z2_computed": flow is not None,
