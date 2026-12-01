@@ -10,7 +10,6 @@ import json
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
 from tight_binding_models import cell_periodic_operators, haldane, kane_mele
 from wannier90_files import Wannier90Job
 
