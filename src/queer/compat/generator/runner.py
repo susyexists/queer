@@ -44,10 +44,19 @@ from typing import Any
 
 from .bands import run_bands
 from .berry import run_berry
+from .lz_hall import run_lz_hall
 from .openmx_params import OPENMX_STEPS, is_openmx_step, staged_scfout, translate_openmx
 from .openmx_steps import APPROXIMATION_NOTE as OPENMX_APPROXIMATION_NOTE
 from .openmx_steps import openmx_step_body
-from .pythtb_params import STEP_BANDS, STEP_BERRY, STEP_QGEOM, STEP_SLAB, STEP_TOPOLOGY, WannierStepParameters
+from .pythtb_params import (
+    STEP_BANDS,
+    STEP_BERRY,
+    STEP_LZ_HALL,
+    STEP_QGEOM,
+    STEP_SLAB,
+    STEP_TOPOLOGY,
+    WannierStepParameters,
+)
 from .qgeom_step import run_qgeom
 from .results import (
     ERR_BAD_PARAMS,
@@ -71,6 +80,7 @@ STEP_RUNNERS: Mapping[str, Callable[[WannierStepContext], None]] = MappingProxyT
         STEP_BERRY: run_berry,
         STEP_SLAB: run_slab,
         STEP_QGEOM: run_qgeom,
+        STEP_LZ_HALL: run_lz_hall,
     }
 )
 USAGE = (

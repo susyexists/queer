@@ -40,6 +40,10 @@ STEP_TYPES: tuple[str, ...] = (STEP_BANDS, STEP_TOPOLOGY, STEP_BERRY, STEP_SLAB,
 COUNTERPARTS: Mapping[str, str] = MappingProxyType(
     {step: step.replace("QUEER_", "PYTHTB_", 1) for step in STEP_TYPES}
 )
+# QUEER's own steps on the same model files, with no PythTB counterpart.
+STEP_LZ_HALL = "QUEER_LZ_HALL"
+QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL,)
+ALL_STEPS: tuple[str, ...] = STEP_TYPES + QUEER_ONLY_STEPS
 ALIASES: Mapping[str, str] = MappingProxyType({value: key for key, value in COUNTERPARTS.items()})
 
 # Every parameter the runners read, with the Generator driver's default.
@@ -128,6 +132,18 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         # Quantum geometry, QUEER-only replay controls.
         "qgeom_time_stop": True,
         "qgeom_replay_vertices": None,
+        # The Landau-Zener Hall response (QUEER_LZ_HALL only).
+        "field_angle_deg": 0.0,
+        "hall_field_max_V_m": None,
+        "hall_field_points": 41,
+        "hall_harmonics_max": 31,
+        "relaxation_T1_ps": 2.0,
+        "relaxation_T2_ps": 2.0,
+        "hall_preset": "paper",
+        "quadrature_du": 0.3,
+        "lz_scan_mesh": 96,
+        "lz_origin_frac": None,
+        "lz_window_invA": None,
     }
 )
 
@@ -196,6 +212,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "kpath_points",
         ),
         STEP_SLAB: ("slab_axis", "slab_cells", "slab_kpoints", "slab_window_eV", "edge_cells"),
+        STEP_LZ_HALL: _OCCUPATION_KEYS,
         STEP_QGEOM: (
             "position_operator",
             "occupied_bands",
@@ -216,6 +233,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 # Driver keys outside the wizard catalog that a step reads.
 API_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
+        STEP_LZ_HALL: ("lz_origin_frac", "lz_window_invA"),
         STEP_QGEOM: (
             "occupation_mesh",
             "edge_resolution_meV",
@@ -223,12 +241,23 @@ API_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "path_log_points",
             "path_kpoints_frac",
             "path_mu_meV",
-        )
+        ),
     }
 )
 # QUEER's own run controls of a step; the driver has none of them.
+LZ_HALL_KEYS = (
+    "field_angle_deg",
+    "hall_field_max_V_m",
+    "hall_field_points",
+    "hall_harmonics_max",
+    "relaxation_T1_ps",
+    "relaxation_T2_ps",
+    "hall_preset",
+    "quadrature_du",
+    "lz_scan_mesh",
+)
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {STEP_QGEOM: ("qgeom_time_stop", "qgeom_replay_vertices")}
+    {STEP_QGEOM: ("qgeom_time_stop", "qgeom_replay_vertices"), STEP_LZ_HALL: LZ_HALL_KEYS}
 )
 
 # The Generator catalog's kinds and bounds. ``ws_correction`` also accepts
@@ -289,6 +318,19 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "slab_window_eV": {"kind": "number", "min_exclusive": 0, "unit": "eV"},
             "edge_cells": {"kind": "integer", "min": 1},
         },
+        STEP_LZ_HALL: {
+            **_OCCUPATION_FIELDS,
+            "field_angle_deg": {"kind": "number", "unit": "degree"},
+            "hall_field_max_V_m": {"kind": "number", "min_exclusive": 0, "unit": "V/m"},
+            "hall_field_points": {"kind": "integer", "min": 2, "max": 2001},
+            "hall_harmonics_max": {"kind": "integer", "min": 1, "max": 201},
+            "relaxation_T1_ps": {"kind": "number", "min_exclusive": 0, "unit": "ps"},
+            # 0: no pure dephasing (T2 infinite), the published figures' setting.
+            "relaxation_T2_ps": {"kind": "number", "min": 0, "unit": "ps"},
+            "hall_preset": {"kind": "select", "options": ("paper", "paper_figures", "physical")},
+            "quadrature_du": {"kind": "number", "min_exclusive": 0},
+            "lz_scan_mesh": {"kind": "integer", "min": 16, "max": 1024},
+        },
         STEP_QGEOM: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},
             "occupied_bands": {"kind": "integer", "min": 1},
@@ -318,7 +360,7 @@ class WannierStepParameters:
     """
 
     step: str
-    counterpart: str
+    counterpart: str | None
     values: Mapping[str, Any]
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -338,8 +380,8 @@ def canonical_step(name: Any) -> str:
     """The QUEER step for a QUEER or PythTB step name; ``queer_bad_params`` for any other."""
     token = str(name or "").strip().upper()
     step = ALIASES.get(token, token)
-    if step not in STEP_TYPES:
-        allowed = ", ".join(STEP_TYPES)
+    if step not in ALL_STEPS:
+        allowed = ", ".join(ALL_STEPS)
         raise RunnerError(
             ERR_BAD_PARAMS, f"unknown step_type {name!r}: this build runs {allowed} (or their PYTHTB_ names)"
         )
@@ -463,6 +505,15 @@ def _special(key: str, value: Any) -> Any:
         return _coerce({"kind": "boolean"}, value)
     if key in ("wannier_omega_I_A2", "time_budget_s", "nelect"):
         return _number(value)
+    if key == "lz_window_invA":
+        number = _number(value)
+        if number <= 0:
+            raise ValueError("expected a positive window")
+        return number
+    if key == "lz_origin_frac":
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            raise ValueError("expected three fractional coordinates")
+        return [_number(x) for x in value]
     if key == "structure":
         if not isinstance(value, Mapping):
             raise ValueError("expected an object with species and Cartesian positions")
@@ -559,4 +610,4 @@ def translate_pythtb(params: Mapping[str, Any], step: str | None = None) -> Wann
     if problems:
         raise RunnerError(ERR_BAD_PARAMS, "Invalid QUEER parameters: " + "; ".join(problems))
     values["step_type"] = resolved
-    return WannierStepParameters(resolved, COUNTERPARTS[resolved], MappingProxyType(values))
+    return WannierStepParameters(resolved, COUNTERPARTS.get(resolved), MappingProxyType(values))

@@ -58,8 +58,10 @@ def bad_params(params, step=None):
 
 def test_defaults_and_key_sets_are_the_drivers(generator_core):
     core = generator_core
+    queer_only = {key for keys in QUEER_PARAM_KEYS.values() for key in keys}
+    queer_only |= set(API_PARAM_KEYS["QUEER_LZ_HALL"])
     for key, value in DEFAULT_PARAMS.items():
-        if key in QUEER_PARAM_KEYS["QUEER_QGEOM"]:
+        if key in queer_only:
             continue
         assert (list(value) if isinstance(value, tuple) else value) == core.DEFAULT_PARAMS[key], key
     assert DEFAULT_PARAMS["qgeom_time_stop"] is True and DEFAULT_PARAMS["qgeom_replay_vertices"] is None
@@ -74,8 +76,9 @@ def test_defaults_and_key_sets_are_the_drivers(generator_core):
             + CONTEXT_PARAM_KEYS
             + QUEER_PARAM_KEYS.get(step, ())
         )
-    # Every driver default is QUEER's; QUEER adds only its own replay controls.
-    assert set(DEFAULT_PARAMS) == set(core.DEFAULT_PARAMS) | set(QUEER_PARAM_KEYS["QUEER_QGEOM"])
+    # Every driver default is QUEER's; QUEER adds only its own replay controls and
+    # the keys of its own steps.
+    assert set(DEFAULT_PARAMS) == set(core.DEFAULT_PARAMS) | queer_only
     assert set(API_PARAM_KEYS["QUEER_QGEOM"]) == set(core.DEFAULT_PARAMS) - {
         key
         for keys in (core.SHARED_PARAM_KEYS, core.CONTEXT_PARAM_KEYS, *core.STEP_PARAM_KEYS.values())

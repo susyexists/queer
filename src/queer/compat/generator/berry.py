@@ -203,7 +203,7 @@ def run_berry(context: WannierStepContext) -> None:
         record.warn(WARN_METRIC_SKIPPED, METRIC_SKIPPED_WARNING)
     berry["omega_cart_max_A2"] = float(np.abs(omega_cart).max())
     # The Wilson loop's winding is the integer the Kubo integral must reach.
-    wilson = plane_wilson(context, fixed, value, int(occupied)) if mode == "bands" and gapped else None
+    wilson = plane_wilson(context, fixed, value, band_set) if band_set is not None and gapped else None
     reciprocal = 2.0 * np.pi * np.linalg.inv(np.asarray(context.lattice, dtype=float)).T
     checks, notes = filling.curvature_checks(
         mode,

@@ -1,0 +1,677 @@
+"""The QUEER_LZ_HALL step: the Landau-Zener Hall response of a 2D Wannier model.
+
+The quasistatic sheet Hall current J_H(E) of a film in an in-plane field E and
+its harmonics under a drive E0 sin(theta) (the HHH response, Eqs. 7-13), from
+:mod:`queer.finite_field` on the model of
+:class:`~queer.compat.generator.wannier_steps.WannierStepContext`. Nothing in it
+is specific to a material:
+
+- **The band pair** is the last filled and the first empty band of the filling
+  :meth:`~WannierStepContext.resolve_occupation` picks (the charge-neutral one
+  when the DFT run's NELECT is known); the set must be isolated. A spinor model
+  counts each band once, a spin-unpolarized model twice.
+- **The field** lies in the layer at ``field_angle_deg`` from the first in-plane
+  lattice vector; the transverse axis is the layer normal times the field, so
+  the Hall sign follows the cell's orientation.
+- **The valleys** come from the model, not from a guess at Gamma. On a
+  ``lz_scan_mesh`` x ``lz_scan_mesh`` grid over the zone, the local Eq. 8 field
+  E_c(k) = pi eps_g / (4 sqrt(g^cv_ss)) of the pair is evaluated, its lowest
+  local minima are refined, and the drive range ``hall_field_max_V_m`` defaults
+  to twice the smallest E_c, or the largest range below it at which the
+  valleys stay separate and local. Every k whose tunnelling probability at the
+  strongest drive, exp(-E_c / E_max), reaches 1e-6 is active (each valley's own
+  layout then runs to HHH's p_cut within its window); each connected active region of the periodic grid is a valley, with
+  its plane origin at the region's centroid (Gamma for a ring of minima around
+  it, K and K' for a gapped honeycomb lattice) and its crossing window 1.5 times
+  its extent plus three grid steps. Overlapping windows merge. No window may
+  hold a point together with its periodic image (2 sqrt 2 W below the shortest
+  reciprocal vector), and the active regions may not pass a quarter of the
+  zone: a drive asked for beyond that is no local avoided crossing,
+  ``lz_hall_not_local``.
+- **The response** of each valley is prepared on its own plane
+  (:class:`~queer.finite_field.api.PreparedHallResponse`, ``hall_preset``,
+  ``relaxation_T1_ps`` / ``relaxation_T2_ps``, ``quadrature_du``); lines run on
+  the step's worker plan and are checkpointed under ``.lz_hall_cache``, so a
+  requeued job resumes. J_H on +-``hall_field_points`` fields up to the drive
+  range and the sine and cosine harmonics up to ``hall_harmonics_max`` are summed
+  over the valleys (both are linear in J_H).
+
+``lz_origin_frac`` and ``lz_window_invA`` (API only) fix one valley by hand, to
+reproduce a published layout. The step writes ``Out/lz_hall.json`` (the valleys,
+their lines' crossings, the current and the harmonics, and Omega_c, Omega_v and
+g^cv along each valley's field line through its origin), ``Out/lz_scan.json``
+(the E_c map) and their figures.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+
+from ...execution import ExecutionOptions, execution_session
+from ...finite_field import NativePlaneModel
+from ...finite_field.api import PreparedHallResponse
+from ...finite_field.native import FieldPlane
+from ...finite_field.units import critical_field
+from .occupation import refine_minimum
+from .plots import new_figure, save_figure
+from .results import (
+    ERR_BAD_PARAMS,
+    ERR_NUMERICAL,
+    ERR_TIME_BUDGET,
+    OUT_DIR,
+    WARN_PLOT_SKIPPED,
+    RunnerError,
+    write_json_atomic,
+)
+from .wannier_steps import WannierStepContext
+
+PRESETS = {"paper": "paper", "paper_figures": "paper_figures", "physical": "physical"}
+# A valley's window is this many times its active extent, plus grid steps.
+WINDOW_FACTOR = 1.5
+WINDOW_STEPS = 3
+# An active region larger than this share of the zone is no local crossing.
+LOCAL_SHARE = 0.25
+# A k-point is active while its Landau-Zener probability at the strongest drive,
+# exp(-E_c / E_max), is at least this: beyond it the integrand is negligible
+# (each valley's own layout still runs to HHH's p_cut within its window).
+ACTIVE_WEIGHT = 1e-6
+# Local minima of E_c refined, lowest first.
+MINIMA_REFINED = 8
+CACHE_DIR = ".lz_hall_cache"
+LINE_SAMPLES = 401
+NOT_LOCAL = "lz_hall_not_local"
+
+
+# ------------------------------------------------------------------ geometry
+
+
+def field_axes(lattice, periodic: Sequence[int], angle_deg: float):
+    """Unit field direction, transverse direction and layer normal (Cartesian).
+
+    The field is ``angle_deg`` from the first periodic lattice vector, within
+    the layer; transverse = normal x field, normal = b_a x b_b / |b_a x b_b|.
+    """
+    lattice = np.asarray(lattice, dtype=float)
+    reciprocal = 2.0 * np.pi * np.linalg.inv(lattice).T
+    a, b = periodic
+    normal = np.cross(reciprocal[a], reciprocal[b])
+    normal /= np.linalg.norm(normal)
+    first = lattice[a] - (lattice[a] @ normal) * normal
+    first /= np.linalg.norm(first)
+    theta = math.radians(float(angle_deg))
+    direction = math.cos(theta) * first + math.sin(theta) * np.cross(normal, first)
+    return direction, np.cross(normal, direction), normal
+
+
+def plane_coordinates(fractional, reciprocal, direction, transverse):
+    """(s, t) in 1/A of fractional points, from the plane origin at Gamma."""
+    cartesian = np.asarray(fractional, dtype=float) @ reciprocal
+    return cartesian @ direction, cartesian @ transverse
+
+
+def _scan_chunk(view, s, t):
+    """eps_g and g^cv_ss of the band pair at plane points (a worker's share)."""
+    geometry = view.geometry(np.asarray(s), np.asarray(t))
+    return np.asarray(geometry.eps_c - geometry.eps_v), np.asarray(geometry.g_cv)[..., 0]
+
+
+def local_critical_field(gap, metric):
+    """Eq. 8 at every k (V/m): infinite where the pair has no metric along the field."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        field = critical_field(np.maximum(gap, 0.0), metric)
+    return np.where(np.isfinite(field) & (metric > 0), field, np.inf)
+
+
+def periodic_components(mask: np.ndarray) -> list[np.ndarray]:
+    """Connected True regions of a periodic 2D grid (4-neighbours), as flat indices."""
+    n0, n1 = mask.shape
+    label = np.full(mask.shape, -1, dtype=int)
+    regions: list[np.ndarray] = []
+    for start in zip(*np.nonzero(mask)):
+        if label[start] >= 0:
+            continue
+        stack, members = [start], []
+        label[start] = len(regions)
+        while stack:
+            i, j = stack.pop()
+            members.append(i * n1 + j)
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                p, q = (i + di) % n0, (j + dj) % n1
+                if mask[p, q] and label[p, q] < 0:
+                    label[p, q] = len(regions)
+                    stack.append((p, q))
+        regions.append(np.asarray(sorted(members)))
+    return regions
+
+
+def region_valley(fractional, reciprocal, step_invA: float) -> dict[str, Any]:
+    """A region's periodic centroid, extent and window: its points unwrapped to the
+    image nearest the first one, then averaged."""
+    points = np.asarray(fractional, dtype=float)
+    unwrapped = points - np.round(points - points[0])
+    centre = unwrapped.mean(axis=0)
+    radius = float(np.max(np.linalg.norm((unwrapped - centre) @ reciprocal, axis=1)))
+    return {
+        "origin_frac": np.mod(centre + 0.5, 1.0) - 0.5,
+        "extent_invA": radius,
+        "window_invA": WINDOW_FACTOR * radius + WINDOW_STEPS * step_invA,
+        "points": unwrapped,
+    }
+
+
+def merge_overlapping(valleys: list[dict[str, Any]], reciprocal, step_invA: float) -> list[dict[str, Any]]:
+    """Valleys whose windows overlap (nearest images) become one."""
+    valleys = list(valleys)
+    merged = True
+    while merged and len(valleys) > 1:
+        merged = False
+        for i in range(len(valleys)):
+            for j in range(i + 1, len(valleys)):
+                d = valleys[i]["origin_frac"] - valleys[j]["origin_frac"]
+                d -= np.round(d)
+                if np.linalg.norm(d @ reciprocal) < valleys[i]["window_invA"] + valleys[j]["window_invA"]:
+                    points = np.concatenate([valleys[i]["points"], valleys[j]["points"]])
+                    joined = region_valley(points, reciprocal, step_invA)
+                    joined["minima"] = valleys[i].get("minima", []) + valleys[j].get("minima", [])
+                    valleys = [v for k, v in enumerate(valleys) if k not in (i, j)] + [joined]
+                    merged = True
+                    break
+            if merged:
+                break
+    return valleys
+
+
+# ------------------------------------------------------------------ the step
+
+
+def run_lz_hall(context: WannierStepContext) -> None:
+    """Valleys of the band pair's local critical field, then J_H and its harmonics."""
+    params = context.params
+    record = context.record
+    started = time.time()
+    if len(context.periodic) != 2:
+        raise RunnerError(
+            ERR_BAD_PARAMS,
+            "the Landau-Zener Hall response is a film's: the model must be 2D "
+            f"(it is periodic along {list(context.periodic)})",
+        )
+    occupation = context.resolve_occupation()
+    block: dict[str, Any] = {"occupation": occupation}
+    record.results["lz_hall"] = block
+    occupied = occupation.get("n_occ")
+    if not occupied or not occupation.get("isolated"):
+        block["applicable"] = False
+        block["reason"] = (
+            "No isolated filled band set: the response needs a last filled and a first empty "
+            "band separated everywhere (set occupied_bands, or check the gap)."
+        )
+        return
+    pair = (int(occupied) - 1, int(occupied))
+    preset = str(params.driver_value("hall_preset", "paper")).lower()
+    if preset not in PRESETS:
+        raise RunnerError(ERR_BAD_PARAMS, f"hall_preset must be one of {sorted(PRESETS)}")
+    lattice = np.asarray(context.lattice, dtype=float)
+    reciprocal = 2.0 * np.pi * np.linalg.inv(lattice).T
+    direction, transverse, normal = field_axes(
+        lattice, context.periodic, float(params.driver_value("field_angle_deg", 0.0))
+    )
+    degeneracy = 1 if context.spinors else 2
+    plane = FieldPlane(origin=(0.0, 0.0, 0.0), direction=tuple(direction), transverse=tuple(transverse))
+    native = _native(context, plane, pair, degeneracy)
+    scan = scan_critical_field(context, native, reciprocal, direction, transverse)
+    if not math.isfinite(scan["Ec_min_V_m"]):
+        block["applicable"] = False
+        block["reason"] = "The band pair has no finite critical field anywhere in the zone."
+        return
+    from ...finite_field.config import preset as named_preset
+
+    cut = min(float(named_preset(PRESETS[preset]).quadrature.p_cut), math.log(1.0 / ACTIVE_WEIGHT))
+    field_max, field_source, valleys = choose_valleys(context, scan, reciprocal, cut)
+    record_scan(context, scan, cut * field_max)
+    options = _options(params, preset, field_max)
+    block.update(
+        applicable=True,
+        band_pair=[pair[0] + 1, pair[1] + 1],
+        spin_degeneracy=degeneracy,
+        preset=preset,
+        plane={
+            "field_direction_cart": direction.tolist(),
+            "transverse_cart": transverse.tolist(),
+            "normal_cart": normal.tolist(),
+            "field_angle_deg": float(params.driver_value("field_angle_deg", 0.0)),
+        },
+        Ec_min_V_m=scan["Ec_min_V_m"],
+        field_max_V_m=field_max,
+        field_max_source=field_source,
+    )
+    count = int(params.driver_value("hall_field_points", 41))
+    # The last amplitude is the prepared E_max exactly (the harmonics refuse one beyond).
+    fields = np.minimum(np.linspace(field_max / count, field_max, count), field_max)
+    n_max = int(params.driver_value("hall_harmonics_max", 31))
+    total_plus = np.zeros(len(fields))
+    total_minus = np.zeros(len(fields))
+    b_total = a_total = None
+    valley_records = []
+    budget = float(params.driver_value("time_budget_s", 0) or 0)
+    for index, valley in enumerate(valleys):
+        response, lines_record = _prepare_valley(
+            context, valley, direction, transverse, pair, degeneracy, options, started, budget, index
+        )
+        current = np.asarray(response.hall(np.concatenate([fields, -fields]))["current"], dtype=float)
+        harmonic = response.harmonics(fields, n_max)
+        b, a = np.asarray(harmonic["b"], dtype=float), np.asarray(harmonic["a"], dtype=float)
+        orders = np.asarray(harmonic["orders"], dtype=int)
+        total_plus += current[: len(fields)]
+        total_minus += current[len(fields) :]
+        b_total = b if b_total is None else b_total + b
+        a_total = a if a_total is None else a_total + a
+        diagnostics = response.calculator.diagnostics()
+        valley_records.append(
+            {
+                "origin_frac": [float(x) for x in valley["origin_frac"]],
+                "origin_cart": [float(x) for x in valley["origin_frac"] @ reciprocal],
+                "window_invA": float(valley["window_invA"]),
+                "extent_invA": float(valley["extent_invA"]),
+                "minima": valley.get("minima", []),
+                "n_lines": len(response.lines),
+                "t_max_invA": [float(x) for x in np.ravel(response.layout.t_max)],
+                "harmonics_converged": bool(harmonic.metadata.get("converged", True)),
+                "flags": sorted(str(flag) for flag in diagnostics.get("flags", []) or []),
+                "lines": lines_record,
+                "along_field": along_field(
+                    native_for(context, valley, direction, transverse, pair, degeneracy),
+                    float(valley["window_invA"]),
+                ),
+                "current_A_per_m": current[: len(fields)].tolist(),
+                "b_A_per_m": b.tolist(),
+            }
+        )
+    block.update(
+        n_valleys=len(valley_records),
+        n_lines=int(sum(v["n_lines"] for v in valley_records)),
+        fields_V_m=fields.tolist(),
+        b1_at_max_A_per_m=_at_order(b_total, orders, 1),
+        b3_at_max_A_per_m=_at_order(b_total, orders, 3),
+        seconds=time.time() - started,
+    )
+    data = {
+        "valleys": valley_records,
+        "fields_V_m": fields,
+        "current_A_per_m": total_plus,
+        "current_minus_field_A_per_m": total_minus,
+        "orders": orders,
+        "b_A_per_m": b_total,
+        "a_A_per_m": a_total,
+        "conventions": {
+            "current": "sheet Hall current along the transverse axis (A/m), Eqs. 10-11",
+            "harmonics": "J(E0 sin theta) = sum_N a_N cos(N theta) + b_N sin(N theta)",
+            "Ec": "Eq. 8, pi eps_g / (4 |e| sqrt(g^cv_ss)) at the avoided crossing (V/m)",
+        },
+    }
+    write_json_atomic(context.workspace / OUT_DIR / "lz_hall.json", data)
+    record.add_output(f"{OUT_DIR}/lz_hall.json", "Landau-Zener Hall response (data)", "data")
+    plot_response(context, fields, total_plus, b_total)
+    plot_lines(context, valley_records)
+    context.log(
+        f"Landau-Zener Hall: {len(valley_records)} valley(s), {block['n_lines']} lines, "
+        f"E_c min {scan['Ec_min_V_m']:.4g} V/m, field max {field_max:.4g} V/m"
+    )
+
+
+def _at_order(b, orders, order: int) -> float | None:
+    hit = np.flatnonzero(orders == order)
+    return float(b[-1, hit[0]]) if len(hit) else None
+
+
+def _native(context, plane, pair, degeneracy):
+    native = NativePlaneModel(context.model, plane=plane, band_pair=pair)
+    native.spin_degeneracy = degeneracy
+    return native
+
+
+def native_for(context, valley, direction, transverse, pair, degeneracy):
+    x, y, z = (float(value) for value in valley["origin_frac"])
+    plane = FieldPlane(
+        origin=(x, y, z),
+        direction=tuple(direction),
+        transverse=tuple(transverse),
+    )
+    return _native(context, plane, pair, degeneracy)
+
+
+def _options(params, preset: str, field_max: float) -> dict[str, Any]:
+    from ...finite_field.config import resolve_options
+
+    # T2 = 0 is no pure dephasing: an infinite T2.
+    t2 = float(params.driver_value("relaxation_T2_ps", 2.0))
+    overrides = {
+        "preset": PRESETS[preset],
+        "drive.E_max": field_max,
+        "relaxation.T1": float(params.driver_value("relaxation_T1_ps", 2.0)) * 1e-12,
+        "relaxation.T2": math.inf if t2 == 0 else t2 * 1e-12,
+        "quadrature.du": float(params.driver_value("quadrature_du", 0.3)),
+    }
+    resolved = resolve_options(overrides)
+    return {"overrides": overrides, "p_cut": float(resolved.quadrature.p_cut)}
+
+
+# ------------------------------------------------------------------ valleys
+
+
+def scan_critical_field(context, native, reciprocal, direction, transverse) -> dict[str, Any]:
+    """E_c(k) of the pair on the zone grid, and its refined smallest value."""
+    n = int(context.params.driver_value("lz_scan_mesh", 96))
+    a, b = context.periodic
+    grid = np.arange(n) / n
+    fractional = np.zeros((n * n, 3))
+    fractional[:, a] = np.repeat(grid, n)
+    fractional[:, b] = np.tile(grid, n)
+    s, t = plane_coordinates(fractional, reciprocal, direction, transverse)
+    options = context.parallel("Landau-Zener valley scan", 24, len(s))
+    chunks = np.array_split(np.arange(len(s)), max(1, min(len(s), 4 * options.workers)))
+    if options.workers > 1:
+        from joblib import delayed
+
+        view = native.light_worker_view()
+        with execution_session(options) as session:
+            parts = list(session.parallel()(delayed(_scan_chunk)(view, s[c], t[c]) for c in chunks))
+    else:
+        parts = [_scan_chunk(native, s[c], t[c]) for c in chunks]
+    gap = np.concatenate([p[0] for p in parts])
+    metric = np.concatenate([p[1] for p in parts])
+    field = local_critical_field(gap, metric)
+    step = float(np.max(np.linalg.norm(reciprocal[[a, b]], axis=1))) / n
+
+    def values(points):
+        geometry = native.geometry(points[:, 0], points[:, 1])
+        return local_critical_field(geometry.eps_c - geometry.eps_v, np.asarray(geometry.g_cv)[..., 0])
+
+    order = np.argsort(field)
+    minima: list[dict[str, Any]] = []
+    for index in order:
+        if len(minima) >= MINIMA_REFINED or not np.isfinite(field[index]):
+            break
+        here = fractional[index]
+        if any(np.max(np.abs((here - m["frac"]) - np.round(here - m["frac"]))) < 2.0 / n for m in minima):
+            continue
+        value, point, _ = refine_minimum(
+            values, (s[index], t[index], 0.0), (0, 1), step, step_min=1e-7 * step * n
+        )
+        cart = point[0] * direction + point[1] * transverse
+        found = np.linalg.solve(reciprocal.T, cart)
+        if any(np.max(np.abs((found - m["k"]) - np.round(found - m["k"]))) < 1e-6 for m in minima):
+            continue
+        minima.append(
+            {
+                "frac": here,
+                "k": found,
+                "Ec_V_m": float(value),
+                "k_frac": found.tolist(),
+                "grid_index": int(index),
+            }
+        )
+    finite = [m["Ec_V_m"] for m in minima if math.isfinite(m["Ec_V_m"])]
+    return {
+        "n": n,
+        "fractional": fractional,
+        "gap_eV": gap,
+        "metric_A2": metric,
+        "Ec_V_m": field,
+        "step_invA": step,
+        "minima": minima,
+        "Ec_min_V_m": min(finite) if finite else math.inf,
+    }
+
+
+def window_cap(reciprocal, periodic: Sequence[int]) -> float:
+    """The largest valley window (1/A) whose square holds no point together with a
+    periodic image of it: 2 sqrt(2) W below the shortest reciprocal vector."""
+    a, b = periodic
+    candidates = (reciprocal[a], reciprocal[b], reciprocal[a] + reciprocal[b], reciprocal[a] - reciprocal[b])
+    return min(float(np.linalg.norm(g)) for g in candidates) / (2.0 * math.sqrt(2.0))
+
+
+def valleys_at(scan, reciprocal, threshold: float, cap: float) -> tuple[list[dict[str, Any]], str | None]:
+    """The valleys of the regions where E_c(k) < ``threshold``, or why there are none.
+
+    None of them may hold more than ``LOCAL_SHARE`` of the zone or need a window
+    beyond ``cap``; overlapping windows merge first.
+    """
+    n = scan["n"]
+    active = scan["Ec_V_m"] < threshold
+    for minimum in scan["minima"]:
+        if minimum["Ec_V_m"] < threshold:
+            active[minimum["grid_index"]] = True
+    if not active.any():
+        return [], "no k-point tunnels within the drive range, so the response vanishes"
+    share = float(active.mean())
+    if share > LOCAL_SHARE:
+        return [], f"{100 * share:.0f}% of the zone tunnels within the drive range"
+    fractional = scan["fractional"]
+    valleys = []
+    for region in periodic_components(active.reshape(n, n)):
+        valley = region_valley(fractional[region], reciprocal, scan["step_invA"])
+        members = set(region.tolist())
+        valley["minima"] = [
+            {k: v for k, v in m.items() if k not in ("frac", "k")}
+            for m in scan["minima"]
+            if m["grid_index"] in members
+        ]
+        valleys.append(valley)
+    valleys = merge_overlapping(valleys, reciprocal, scan["step_invA"])
+    widest = max(v["window_invA"] for v in valleys)
+    if widest > cap:
+        return [], (
+            f"a valley needs a {widest:.3g} 1/A window, more than the {cap:.3g} 1/A one zone "
+            "holds without periodic images"
+        )
+    return valleys, None
+
+
+def choose_valleys(context, scan, reciprocal, cut: float) -> tuple[float, str, list[dict[str, Any]]]:
+    """The drive range and its valleys.
+
+    A range asked for (``hall_field_max_V_m``) must give separate local valleys,
+    else the step refuses with ``lz_hall_not_local``. Otherwise the range is
+    twice the smallest E_c, or the largest range below it at which the valleys
+    stay separate and local (bisection over the scan: a wide-gap model tunnels
+    across the zone long before its smallest E_c). ``lz_origin_frac`` and
+    ``lz_window_invA`` set one valley by hand.
+    """
+    params = context.params
+    cap = window_cap(reciprocal, context.periodic)
+    requested = params.get("hall_field_max_V_m")
+    origin = params.get("lz_origin_frac")
+    if origin is not None:
+        window = params.get("lz_window_invA")
+        if not window or float(window) > cap:
+            raise RunnerError(ERR_BAD_PARAMS, f"lz_origin_frac needs lz_window_invA, at most {cap:.4g} 1/A")
+        field = float(requested) if requested else 2.0 * scan["Ec_min_V_m"]
+        valley = {
+            "origin_frac": np.asarray(origin, dtype=float),
+            "window_invA": float(window),
+            "extent_invA": float(window) / WINDOW_FACTOR,
+            "minima": [],
+            "points": np.asarray([origin], dtype=float),
+        }
+        return field, "hall_field_max_V_m" if requested else "twice_min_Ec", [valley]
+    if requested:
+        valleys, problem = valleys_at(scan, reciprocal, cut * float(requested), cap)
+        if problem:
+            raise RunnerError(
+                ERR_BAD_PARAMS,
+                f"{NOT_LOCAL}: at {float(requested):.4g} V/m {problem}; the Landau-Zener response needs "
+                "separate local avoided crossings (lower hall_field_max_V_m)",
+            )
+        return float(requested), "hall_field_max_V_m", valleys
+    high = 2.0 * scan["Ec_min_V_m"]
+    valleys, problem = valleys_at(scan, reciprocal, cut * high, cap)
+    if problem is None:
+        return high, "twice_min_Ec", valleys
+    low = scan["Ec_min_V_m"] / cut * (1.0 + 1e-9)
+    valleys, problem = valleys_at(scan, reciprocal, cut * low, cap)
+    if problem:
+        raise RunnerError(ERR_BAD_PARAMS, f"{NOT_LOCAL}: even at the onset of tunnelling {problem}")
+    for _ in range(40):
+        middle = math.sqrt(low * high)
+        if valleys_at(scan, reciprocal, cut * middle, cap)[1] is None:
+            low = middle
+        else:
+            high = middle
+    return low, "locality", valleys_at(scan, reciprocal, cut * low, cap)[0]
+
+
+def record_scan(context, scan, threshold: float) -> None:
+    write_json_atomic(
+        context.workspace / OUT_DIR / "lz_scan.json",
+        {
+            "k_frac": scan["fractional"],
+            "gap_eV": scan["gap_eV"],
+            "g_cv_ss_A2": scan["metric_A2"],
+            "Ec_V_m": np.where(np.isfinite(scan["Ec_V_m"]), scan["Ec_V_m"], None),
+            "threshold_V_m": threshold,
+            "minima": [{k: v for k, v in m.items() if k not in ("frac", "k")} for m in scan["minima"]],
+        },
+    )
+    context.record.add_output(f"{OUT_DIR}/lz_scan.json", "Local critical field over the zone (data)", "data")
+    plot_scan(context, scan, threshold)
+
+
+# ------------------------------------------------------------------ one valley
+
+
+class _OverBudget(Exception):
+    pass
+
+
+def _prepare_valley(
+    context, valley, direction, transverse, pair, degeneracy, options, started, budget, index
+):
+    native = native_for(context, valley, direction, transverse, pair, degeneracy)
+    overrides = dict(options["overrides"], **{"crossings.window": float(valley["window_invA"])})
+    execution = context.parallel(f"Landau-Zener lines, valley {index + 1}", 24, 10**6)
+    response = PreparedHallResponse(
+        native,
+        overrides,
+        execution=ExecutionOptions(workers=execution.workers, memory_mb=execution.memory_mb),
+        cache_dir=str(context.workspace / CACHE_DIR),
+    )
+
+    def checkpoint(line_index, offset, line):
+        if budget and time.time() - started > budget:
+            raise _OverBudget
+
+    try:
+        response.prepare(save_line=checkpoint)
+    except _OverBudget:
+        raise RunnerError(
+            ERR_TIME_BUDGET,
+            f"the Landau-Zener lines of valley {index + 1} did not finish within the step's time "
+            f"budget ({budget:.0f} s); the lines solved so far are kept in {CACHE_DIR}, and a rerun "
+            "resumes from them",
+        ) from None
+    except ValueError as error:
+        raise RunnerError(
+            ERR_NUMERICAL, f"the Landau-Zener lines of valley {index + 1} failed: {error}"
+        ) from error
+    key = response.calculator._ec_key
+    lines = []
+    for line in response.lines:
+        crossings = line.crossings.crossings
+        lines.append(
+            {
+                "t_invA": float(line.t),
+                "s_invA": [float(c.s) for c in crossings],
+                "gap_eV": [float(c.eps_g) for c in crossings],
+                "Ec_V_m": [float(c.Ec[key]) for c in crossings],
+                "g_cv_ss_A2": [float(c.g_ss["cv"]) for c in crossings],
+                "flags": sorted(str(flag) for flag in line.flags | line.crossings.flags),
+            }
+        )
+    return response, lines
+
+
+def along_field(native, window: float) -> dict[str, Any]:
+    """Omega_c, Omega_v, g^cv and the gap along the field line through the origin,
+    across the valley's window."""
+    try:
+        s = np.linspace(-window, window, LINE_SAMPLES)
+        geometry = native.geometry(s, np.zeros_like(s))
+    except ValueError:
+        return {}
+    return {
+        "s_invA": s.tolist(),
+        "gap_eV": np.asarray(geometry.eps_c - geometry.eps_v).tolist(),
+        "omega_c_A2": np.asarray(geometry.omega_c).tolist(),
+        "omega_v_A2": np.asarray(geometry.omega_v).tolist(),
+        "g_cv_ss_A2": np.asarray(geometry.g_cv)[..., 0].tolist(),
+    }
+
+
+# ------------------------------------------------------------------ figures
+
+
+def plot_scan(context, scan, threshold) -> None:
+    figure = new_figure((6, 5))
+    if figure is None:
+        return
+    try:
+        axes = figure.subplots()
+        n = scan["n"]
+        field = np.log10(np.clip(scan["Ec_V_m"], 1e-30, None)).reshape(n, n)
+        image = axes.imshow(field.T, origin="lower", extent=(0, 1, 0, 1), cmap="viridis_r")
+        axes.contour(
+            np.linspace(0, 1, n), np.linspace(0, 1, n), field.T, levels=[math.log10(threshold)], colors="w"
+        )
+        figure.colorbar(image, ax=axes, label="log10 E_c (V/m)")
+        axes.set_xlabel("k1 (fractional)")
+        axes.set_ylabel("k2 (fractional)")
+        axes.set_title("Local critical field; white: the active region")
+        save_figure(context.record, figure, "lz_scan.png", "Local critical field over the zone")
+    except Exception as error:  # a plot never fails a run
+        context.record.warn(WARN_PLOT_SKIPPED, f"lz_scan.png skipped: {error}")
+
+
+def plot_response(context, fields, current, b) -> None:
+    figure = new_figure((10, 4))
+    if figure is None:
+        return
+    try:
+        left, right = figure.subplots(1, 2)
+        left.plot(fields, current, color="#0072b2")
+        left.set_xlabel("E (V/m)")
+        left.set_ylabel("J_H (A/m)")
+        left.set_title("Sheet Hall current")
+        for column in range(1, min(b.shape[1], 8)):
+            right.plot(fields, b[:, column], label=f"b{column}")
+        right.set_xlabel("E0 (V/m)")
+        right.set_ylabel("b_N (A/m)")
+        right.set_title("Sine harmonics")
+        right.legend(fontsize=7)
+        save_figure(context.record, figure, "lz_hall.png", "Landau-Zener Hall current and harmonics")
+    except Exception as error:  # a plot never fails a run
+        context.record.warn(WARN_PLOT_SKIPPED, f"lz_hall.png skipped: {error}")
+
+
+def plot_lines(context, valleys) -> None:
+    figure = new_figure((6, 4))
+    if figure is None:
+        return
+    try:
+        axes = figure.subplots()
+        for index, valley in enumerate(valleys):
+            t = [line["t_invA"] for line in valley["lines"] if line["Ec_V_m"]]
+            ec = [min(line["Ec_V_m"]) for line in valley["lines"] if line["Ec_V_m"]]
+            axes.semilogy(t, ec, ".", ms=3, label=f"valley {index + 1}")
+        axes.set_xlabel("t (1/A, transverse to the field)")
+        axes.set_ylabel("E_c (V/m)")
+        axes.set_title("Critical field of each field line")
+        axes.legend(fontsize=7)
+        save_figure(context.record, figure, "lz_lines.png", "Critical field of each field line")
+    except Exception as error:  # a plot never fails a run
+        context.record.warn(WARN_PLOT_SKIPPED, f"lz_lines.png skipped: {error}")

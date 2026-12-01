@@ -92,8 +92,8 @@ class BandEdges:
             self.direct_at[better] = kpts[at[better]]
             self._gap.add(gaps, kpts)
         counts = (energies < 0.0).sum(axis=1)
-        self.count_min = min(self.count_min, int(counts.min()))
-        self.count_max = max(self.count_max, int(counts.max()))
+        self.count_min = min(self.count_min, int(np.min(counts)))
+        self.count_max = max(self.count_max, int(np.max(counts)))
         self.n_k += len(kpts)
 
     def merge(self, other: BandEdges) -> None:
@@ -320,10 +320,10 @@ def classify_gap(
             raise ValueError(f"occupied_bands={nocc} must lie between 1 and {n - 1}")
         chosen, result["n_occ_source"] = nocc, "user"
     if chosen is None and neutral is not None:
-        nocc = neutral.get("n_occ")
-        if neutral.get("verified") and isinstance(nocc, int) and 0 < nocc < n:
-            if edge_set(nocc)["gap"] > gap_floor:
-                chosen, result["n_occ_source"] = nocc, "electron_count"
+        counted = neutral.get("n_occ")
+        if neutral.get("verified") and isinstance(counted, int) and 0 < counted < n:
+            if edge_set(counted)["gap"] > gap_floor:
+                chosen, result["n_occ_source"] = counted, "electron_count"
             else:
                 result["electron_count"]["metallic"] = True
     if chosen is None:
@@ -366,8 +366,7 @@ def classify_gap(
         cbm_k=cbm_k,
     )
     if result["n_occ_source"] != "electron_count" and neutral is not None:
-        nocc = neutral.get("n_occ")
-        if neutral.get("verified") and nocc != chosen:
+        if neutral.get("verified") and neutral.get("n_occ") != chosen:
             result["electron_count_disagrees"] = True
     return result
 
@@ -404,7 +403,7 @@ def _edge_set(edges: BandEdges, nocc: int, refine: Callable[[int], dict[str, Any
 
 def parse_index_list(value: str | None) -> list[int]:
     """wannier90's ``exclude_bands`` syntax ("1-40, 300-448") as sorted indices."""
-    out = set()
+    out: set[int] = set()
     for token in (value or "").replace(",", " ").split():
         if "-" in token.strip("-"):
             a, b = token.split("-", 1)

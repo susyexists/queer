@@ -1165,7 +1165,7 @@ class _Comparison:
             return
         keys = sorted((set(reference) | set(candidate)) - set(OCCUPATION_FLOAT_COUNT_KEYS))
         self.exact(f"{name}.electron_count", reference, candidate, keys)
-        worst = 0.0
+        worst: float | None = 0.0
         for key in OCCUPATION_FLOAT_COUNT_KEYS:
             a, b = reference.get(key), candidate.get(key)
             if a is None and b is None:

@@ -53,6 +53,7 @@ ERR_BAD_PARAMS = "queer_bad_params"
 ERR_MEMORY = "queer_oom"
 ERR_INTERNAL = "queer_internal_error"
 ERR_NUMERICAL = "queer_numerical_error"
+ERR_TIME_BUDGET = "queer_time_budget"
 ERR_POSITION_UNAVAILABLE = "queer_position_unavailable"
 ERR_POSITION_MISMATCH = "queer_position_mismatch"
 ERROR_CODES: tuple[str, ...] = (

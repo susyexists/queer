@@ -52,6 +52,7 @@ STEPS = {
         "qgeom_tolerance": 0.05,
         "occupation_mesh": 21,
     },
+    "QUEER_LZ_HALL": {"lz_scan_mesh": 24, "hall_field_points": 3, "hall_harmonics_max": 3},
 }
 # OpenMX steps: their PyATB function block, read from the staged scfout.
 OPENMX_STEPS = {
@@ -76,6 +77,7 @@ STEP_BLOCKS = {
     "QUEER_BERRY": "berry",
     "QUEER_SLAB": "slab",
     "QUEER_QGEOM": "qgeom",
+    "QUEER_LZ_HALL": "lz_hall",
 }
 
 
@@ -181,9 +183,9 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     document = json.loads((workspace / "queer_results.json").read_text())
     assert finished.returncode == 0, (finished.stderr[-2000:], document.get("error"))
     assert document["status"] == "ok" and document["engine"] == "queer"
-    assert document["step_type"] == step and document["counterpart_step_type"] == step.replace(
-        "QUEER", "PYTHTB"
-    )
+    # QUEER's own steps reproduce no PythTB step.
+    counterpart = None if step == "QUEER_LZ_HALL" else step.replace("QUEER", "PYTHTB")
+    assert document["step_type"] == step and document["counterpart_step_type"] == counterpart
     provenance = document["provenance"]
     assert provenance["queer_version"] == staged["version"]
     assert provenance["queer_record_sha256"] == hashlib.sha256(staged["record"]).hexdigest()
