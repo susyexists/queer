@@ -1,5 +1,14 @@
 # Migration notes
 
+## QUEER 1.7.2 The small-gap note names what the step computes
+
+The `small_gap` warning (an isolated set whose refined gap is under 5 meV) now names
+only what the step computes from that set: BERRY keeps both the Wilson loop and the
+Kubo mesh, TOPOLOGY names the Wilson loop, and QUEER_LZ_HALL states the gap alone. The
+code and the message's opening words are unchanged. The vendored driver core is
+`5a69b834…`, which moved the same note into its occupation module; QGEOM parity accepts
+it, since its quantum-geometry code is unchanged.
+
 ## QUEER 1.7.1 Generator BANDS filling and the Landau-Zener T2
 
 Two fixes to 1.7.0's Generator steps; nothing else changes.
