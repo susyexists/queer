@@ -117,8 +117,25 @@ def test_steep_midpoints_equal_the_drivers(generator_occupation):
         )
 
 
+STEPS = ("PYTHTB_BERRY", "QUEER_BERRY", "QUEER_TOPOLOGY", "QUEER_LZ_HALL", "QUEER_QGEOM")
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_the_small_gap_note_equals_the_drivers(generator_occupation, step):
+    for isolated, gap in ((True, 0.861), (True, 4.999), (True, 5.0), (False, 0.2)):
+        info = {"isolated": isolated, "isolation_meV": gap}
+        ours = occupation.small_gap_warnings(145, info, step)
+        assert ours == generator_occupation.small_gap_warnings(145, info, step)
+        assert len(ours) == int(isolated and gap < 5.0)
+    (note,) = occupation.small_gap_warnings(145, {"isolated": True, "isolation_meV": 0.861}, step)
+    # Only BERRY integrates over a mesh, and LZ_HALL has no invariant.
+    assert ("Kubo" in note) == step.endswith("BERRY")
+    assert ("Wilson" in note) == step.endswith(("BERRY", "TOPOLOGY"))
+
+
 def test_every_driver_message_has_a_stable_code(generator_occupation):
-    messages = [generator_occupation.small_gap_warning(145, 0.861)]
+    gapped = {"isolated": True, "isolation_meV": 0.861}
+    messages = [note for step in STEPS for note in generator_occupation.small_gap_warnings(145, gapped, step)]
     info = {"electron_count": {"nelect": 345.0, "n_occ": 145, "verified": True}, "n_occ": 145}
     messages += generator_occupation.filling_warnings(
         {**info, "n_occ_source": "electron_count", "vbm_eV": -0.0371, "cbm_eV": -0.0348}, 0.02

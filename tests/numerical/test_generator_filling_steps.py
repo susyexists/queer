@@ -19,8 +19,8 @@ FERMI = 0.3  # inside the conduction band (its minimum is +0.2 eV at Gamma)
 MESH = 6
 
 
-def stage(directory):
-    model = qwz(-1.8, centres=np.array([[0.0, 0.0, 5.0], [0.0, 0.0, 5.0]]))
+def stage(directory, mass=-1.8):
+    model = qwz(mass, centres=np.array([[0.0, 0.0, 5.0], [0.0, 0.0, 5.0]]))
     Wannier90Job(
         model.translations,
         model.hopping_matrices,
@@ -46,13 +46,14 @@ def stage(directory):
     (directory / "wannier90.eig").write_text("".join(rows))
 
 
-def run_step(directory, step):
+def run_step(directory, step, **settings):
     params = {
         "step_type": step,
         "fermi_energy": FERMI,
         "nelect": 1,
         "workers": 1,
         "ws_correction": "off",
+        **settings,
     }
     path = directory / "pythtb_params.json"
     path.write_text(json.dumps(params))
@@ -91,3 +92,29 @@ def test_bands_and_topology_report_the_same_filling(tmp_path):
     for key in ("n_occ", "n_occ_source", "metal", "electron_count"):
         assert bands[key] == topology[key], key
     assert bands["gap_eV"] == pytest.approx(topology["gap_eV"], abs=1e-9)
+
+
+# Coarse settings: the note is decided by the filling, before any integration.
+QUICK = {
+    "QUEER_BERRY": {"berry_mesh": 16, "quantum_metric": False, "path_curvature": False},
+    "QUEER_TOPOLOGY": {},
+    "QUEER_LZ_HALL": {"lz_scan_mesh": 32, "hall_field_points": 5, "hall_harmonics_max": 5},
+}
+
+
+@pytest.mark.parametrize(
+    "step, tail",
+    [
+        ("QUEER_BERRY", ", but its invariants rest on the Wilson loop's convergence and a Kubo integral"),
+        ("QUEER_TOPOLOGY", ", but its invariants rest on the Wilson loop's convergence"),
+        ("QUEER_LZ_HALL", ""),
+    ],
+)
+def test_a_four_meV_gap_names_only_what_the_step_computes(tmp_path, step, tail):
+    stage(tmp_path, mass=-1.998)
+    code, document = run_step(tmp_path, step, **QUICK[step])
+    assert code == EXIT_OK, document.get("error")
+    pairs = zip(document["warning_codes"], document["warnings"], strict=True)
+    (note,) = [message for code, message in pairs if code == "small_gap"]
+    head = "bands 1 and 2 come within 4.000 meV: the band set is isolated"
+    assert note.startswith(head + tail) and (tail or note == head)

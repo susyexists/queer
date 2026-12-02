@@ -3394,8 +3394,7 @@ class Context:
                 isolation > self.gap_floor() * 1000.0
                 and (threshold is None or isolation >= float(threshold))
             )
-            if info["isolated"] and isolation < filling.SMALL_GAP_EV * 1000.0:
-                self.warnings.append(filling.small_gap_warning(nocc, isolation))
+            self.warnings += filling.small_gap_warnings(nocc, info, self.step)
         return info
 
     def gap_floor(self) -> float:

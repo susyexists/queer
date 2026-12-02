@@ -596,12 +596,22 @@ def neutral_filling(
 # ---------------------------------------------------------------------------
 
 
-def small_gap_warning(n_occ: int, gap_meV: float) -> str:
-    return (
-        f"bands {n_occ} and {n_occ + 1} come within {gap_meV:.3f} meV: the band set "
-        "is isolated, but its invariants rest on the Wilson loop's convergence and a "
-        "Kubo integral needs a mesh fine enough for that gap"
-    )
+# What a small gap puts at risk, by the step family that computes from the set.
+SMALL_GAP_RISKS = {
+    "BERRY": "its invariants rest on the Wilson loop's convergence and a Kubo "
+    "integral needs a mesh fine enough for that gap",
+    "TOPOLOGY": "its invariants rest on the Wilson loop's convergence",
+}
+
+
+def small_gap_warnings(n_occ: int, info: dict[str, Any], step: str) -> list[str]:
+    """The note on an isolated set whose gap is under ``SMALL_GAP_EV``."""
+    gap_meV = float(info["isolation_meV"])
+    if not info["isolated"] or gap_meV >= SMALL_GAP_EV * 1000.0:
+        return []
+    head = f"bands {n_occ} and {n_occ + 1} come within {gap_meV:.3f} meV: the band set is isolated"
+    risk = SMALL_GAP_RISKS.get(str(step or "").upper().rpartition("_")[2])
+    return [f"{head}, but {risk}" if risk else head]
 
 
 def filling_warnings(info: dict[str, Any], tolerance: float) -> list[str]:

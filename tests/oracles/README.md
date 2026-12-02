@@ -8,11 +8,13 @@ mypy skip them, and they are not part of the installed package.
 
 | File | Generator source | SHA-256 |
 |---|---|---|
-| `generator_pythtb_core.py` | `generator-backend/engines/pythtb_core.py` | `b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963` |
-| `generator_pythtb_occupation.py` | `generator-backend/engines/pythtb_occupation.py` | `b33c33c5561074ce1d0d0fc9f0c7520b8788b3e949e2331f3acc9383ac204df0` |
+| `generator_pythtb_core.py` | `generator-backend/engines/pythtb_core.py` | `5a69b8345538bfa76588648bb97a46ed680f75ac424ac79dc069015bbf1f04ce` |
+| `generator_pythtb_occupation.py` | `generator-backend/engines/pythtb_occupation.py` | `f2e72384d4fa865a6247c32684f128c09f74357d18e120a386742feef27c01a8` |
 | `generator_pythtb_qgeom.py` | `generator-backend/engines/pythtb_qgeom.py` | `4fb51a38691931f2b687d731619a21ae2caa094b1dd4681d1d97073041f23ee3` |
 
 - **Source.** `generator_pythtb_core.py` and `generator_pythtb_occupation.py`: copied
+  on 2026-12-02 from generator-backend branch `fix/small-gap-warning-per-step`, whose
+  small-gap note names only what the step computes, on top of core `b3d03bd6…` (copied
   on 2026-12-01 from generator-backend branch `fix/geometry-occupation-lz-hall`, which
   fills the model from the DFT run's electron count, refines its gaps and Wilson loops
   and moves those rules into the occupation module, on top of core `1f6a6301…` (`main`,
@@ -31,7 +33,7 @@ mypy skip them, and they are not part of the installed package.
   its Chern number on the Berry-phase step alone, core `dbdf34d1…` at `56b1254` took
   the gap from the ribbon's own bulk-like levels, core `93167386…` at `d055065`
   counted by rank continuity, core `56fda912…` from `dcdc104` through `c1c973b` on
-  `main` by nearest energy))). `generator_pythtb_qgeom.py`:
+  `main` by nearest energy)))). `generator_pythtb_qgeom.py`:
   copied on 2026-10-15 from `origin/main` at commit
   `a2168e9b6d8b050418f7a860f7b74687088063a5`, unchanged through `c59f3b6`. The
   Generator's commit `62e4f9b` (2026-10-28) later deleted the unused `kcart` and

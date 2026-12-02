@@ -13,7 +13,7 @@ when those values differ, which fails them.
 **Producer.** A PythTB reference must come from a kernel whose code is the vendored
 one (:data:`QGEOM_KERNELS`: ``provenance.qgeom_sha256`` 4fb51a38…, or 20586ac3…,
 the same kernel without two unused names) and a core whose quantum-geometry code is
-the vendored one (:data:`QGEOM_CORES`, 56fda912… to f2a8330f…); any other revision
+the vendored one (:data:`QGEOM_CORES`, 56fda912… to 5a69b834…); any other revision
 is ``not_comparable``.
 
 **Replay.** The adaptive mesh is the integration's sampling, so it must be the
@@ -138,6 +138,8 @@ QGEOM_CORES = frozenset(
         # the charge-neutral filling but leave its quantum-geometry code alone).
         "1f6a6301e532289b54859d05716248a9ec3c36547e88c61aed9a1dc80018b11c",
         "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963",
+        # The small-gap note moved into the occupation module.
+        "5a69b8345538bfa76588648bb97a46ed680f75ac424ac79dc069015bbf1f04ce",
     }
 )
 RELATIVE = 1e-8

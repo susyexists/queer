@@ -695,8 +695,8 @@ class WannierStepContext:
             info["isolated"] = bool(
                 isolation > self.gap_floor() * 1000.0 and (threshold is None or isolation >= float(threshold))
             )
-            if info["isolated"] and isolation < occupation.SMALL_GAP_EV * 1000.0:
-                self.record.warn(WARN_SMALL_GAP, occupation.small_gap_warning(occupied, isolation))
+            for note in occupation.small_gap_warnings(occupied, info, self.step):
+                self.record.warn(WARN_SMALL_GAP, note)
         return info
 
     def gap_floor(self) -> float:
