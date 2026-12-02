@@ -41,7 +41,6 @@ from ...observables.topology import plane_kpoints
 from ...physics.topology import plane_axes
 from .estimators import (
     BandEdges,
-    classify_gap,
     dos_at_fermi,
     dos_energy_grid,
     eigenvalue_histogram,
@@ -53,11 +52,9 @@ from .estimators import (
 from .memory import chunks, pmap
 from .plots import LINE_PALETTE, SPECIES_PALETTE, energy_window, new_figure, save_figure, tick_marks
 from .results import (
-    ERR_BAD_PARAMS,
     OUT_DIR,
     WARN_DOS_OUTSIDE_GRID,
     WARN_PLOT_SKIPPED,
-    RunnerError,
     write_json_atomic,
 )
 from .wannier_steps import WannierStepContext
@@ -192,14 +189,7 @@ def run_bands(context: WannierStepContext) -> None:
     centres = 0.5 * (grid[1:] + grid[:-1])
     dos = gaussian_dos(total / norm, step, sigma)
     pdos = gaussian_dos(species_hist / norm, step, sigma) if species_hist is not None else None
-    try:
-        gap = classify_gap(
-            edges,
-            float(params.driver_value("fermi_tolerance_eV", 0.02)),
-            params.get("occupied_bands"),
-        )
-    except ValueError as error:
-        raise RunnerError(ERR_BAD_PARAMS, str(error)) from error
+    gap = context.classify(edges, 1.0 / max(divisions[axis] for axis in context.periodic))
     gap["dos_at_fermi_per_eV"] = dos_at_fermi(centres, dos)
     if outside:
         record.warn(WARN_DOS_OUTSIDE_GRID, f"{outside} mesh eigenvalues fell outside the DOS grid")

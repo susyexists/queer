@@ -206,7 +206,7 @@ def test_a_gapped_layer_reproduces_the_drivers_bands_dos_and_gap(generator_core,
     for item in document["outputs"]:
         assert (tmp_path / item["path"]).stat().st_size > 0
     stages = [plan["stage"] for plan in document["provenance"]["parallel"]]
-    assert stages == ["validation", "band path", "DOS"]
+    assert stages == ["validation", "band path", "DOS", "gap refinement, 1 bands"]
     assert document["warnings"] == []
 
 
