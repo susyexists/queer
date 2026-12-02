@@ -15,7 +15,8 @@ import pytest
 from tight_binding_models import haldane, kane_mele, qwz
 from wannier90_files import Wannier90Job
 
-from queer.compat.generator.lz_hall import window_cap
+from queer.compat.generator.lz_hall import _options, window_cap
+from queer.compat.generator.pythtb_params import translate_pythtb
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import capabilities, run
 from queer.finite_field.units import EV_PER_A_TO_V_PER_M
@@ -141,3 +142,14 @@ def test_a_spent_time_budget_keeps_the_lines_for_a_rerun(tmp_path):
     code, document = run_step(tmp_path, layer(-1.8), time_budget_s=1e-9)
     assert code == EXIT_FAILED and document["error"]["code"] == "queer_time_budget"
     assert (tmp_path / ".lz_hall_cache").is_dir()
+
+
+@pytest.mark.parametrize(("given", "seconds"), [(0, math.inf), (0.0, math.inf), (3.0, 3e-12), (None, 2e-12)])
+def test_a_zero_dephasing_time_is_an_infinite_t2(given, seconds):
+    # The wizard's T2 = 0 (the published figures' setting) must not fall back to 2 ps.
+    values = {"step_type": "QUEER_LZ_HALL", "relaxation_T1_ps": 2.0}
+    if given is not None:
+        values["relaxation_T2_ps"] = given
+    overrides = _options(translate_pythtb(values), "paper_figures", 35000.0)["overrides"]
+    assert overrides["relaxation.T2"] == pytest.approx(seconds, rel=1e-12)
+    assert overrides["relaxation.T1"] == pytest.approx(2e-12, rel=1e-12)

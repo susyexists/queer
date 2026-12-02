@@ -347,8 +347,10 @@ def native_for(context, valley, direction, transverse, pair, degeneracy):
 def _options(params, preset: str, field_max: float) -> dict[str, Any]:
     from ...finite_field.config import resolve_options
 
-    # T2 = 0 is no pure dephasing: an infinite T2.
-    t2 = float(params.driver_value("relaxation_T2_ps", 2.0))
+    # T2 = 0 is no pure dephasing: an infinite T2. Read as given, since the
+    # driver's "or default" would turn that 0 into the 2 ps default.
+    given = params.get("relaxation_T2_ps")
+    t2 = 2.0 if given is None else float(given)
     overrides = {
         "preset": PRESETS[preset],
         "drive.E_max": field_max,
