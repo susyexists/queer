@@ -1,5 +1,19 @@
 # Migration notes
 
+## QUEER 1.7.1 Generator BANDS filling and the Landau-Zener T2
+
+Two fixes to 1.7.0's Generator steps; nothing else changes.
+
+- **QUEER_BANDS** now classifies its gap through the same rules as the other Wannier
+  steps: the filling from the electron count (with `nelect` and the staged `.eig`) and
+  the refined band edges. 1.7.0's BANDS kept the E_F rule and the sampled gap, so on a
+  WANNIER job whose E_F lies in a band it read a metal, and its `electronic` block
+  disagreed with the driver's.
+- **QUEER_LZ_HALL** reads `relaxation_T2_ps = 0` as an infinite T2 (no pure dephasing,
+  the published figures' setting). 1.7.0 turned that 0 into the 2 ps default. Lines that
+  cross the gap once do not feel T2; on lines with two crossings the 1.7.0 response was
+  the T2 = 2 ps one.
+
 ## QUEER 1.7.0 Generator fillings from the electron count, and the Landau-Zener Hall step
 
 The Generator's PythTB driver moved its occupation rules into their own module
