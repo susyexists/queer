@@ -55,6 +55,7 @@ from .pythtb_params import (
     STEP_QGEOM,
     STEP_SLAB,
     STEP_TOPOLOGY,
+    STEP_WEYL,
     WannierStepParameters,
 )
 from .qgeom_step import run_qgeom
@@ -72,6 +73,7 @@ from .results import (
 from .slab import run_slab
 from .topology import run_topology
 from .wannier_steps import WannierStepContext, model_stage
+from .weyl import run_weyl
 
 STEP_RUNNERS: Mapping[str, Callable[[WannierStepContext], None]] = MappingProxyType(
     {
@@ -81,6 +83,7 @@ STEP_RUNNERS: Mapping[str, Callable[[WannierStepContext], None]] = MappingProxyT
         STEP_SLAB: run_slab,
         STEP_QGEOM: run_qgeom,
         STEP_LZ_HALL: run_lz_hall,
+        STEP_WEYL: run_weyl,
     }
 )
 USAGE = (

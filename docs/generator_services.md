@@ -643,6 +643,42 @@ The step writes `Out/lz_hall.json` (valleys, each line's crossings, the current,
 harmonics, and Omega_c, Omega_v and g^cv along each valley's field line) and
 `Out/lz_scan.json` (the E_c map), with their figures.
 
+### Weyl points (QUEER only)
+
+`QUEER_WEYL` finds the nodes of the band pair (N, N+1) of a 3D Wannier model with
+`queer.observables.nodes.weyl_points`, and gives each its position, energy, integer
+chirality, class and type:
+
+```bash
+python -m queer generator run --step QUEER_WEYL --params queer_params.json
+```
+
+- N is `occupied_bands`, else the charge-neutral filling from `nelect` and the staged
+  `.eig`. A semimetal has no isolated filled set, so the count at E_F is never used:
+  without either, or on a model that is not periodic in 3D, the block says
+  `applicable: false` and why.
+- The gap is scanned on a mesh of `weyl_mesh_spacing_invA` (default 0.03 1/A). Cone-like
+  minima also seed a `weyl_refine_factor` finer sub-mesh, and two-band Gauss-Newton
+  steps converge them to `weyl_gap_tol_meV`. With `weyl_offset_pass`, the half-step
+  shifted mesh repeats the scan.
+- Lattice operations the spectrum keeps within `weyl_sym_tol_meV` seed the images of
+  every node and group the nodes into orbits (`weyl_symmetry`). Each image's chirality
+  is computed, never inferred.
+- Chirality is the FHS Berry flux of bands 1..N through a cube of half edge at most
+  `weyl_chirality_radius_invA`, cross-checked against sign det J. Nodes are classed
+  `weyl`, `higher_order`, `zero_charge`, `nodal_line` or `unresolved`; type II when the
+  tilt tips the cone.
+- `status` is `complete` only when the chiralities sum to zero, every orbit is closed,
+  the offset mesh adds nothing, no cone-like seed was dropped (`weyl_max_seeds`) and
+  every chirality resolved; `exhaustive` is always false.
+- `weyl_energy_window_eV` (relative to E_F) keeps only the nodes inside it, and
+  `time_budget_s` stops the step with `queer_time_budget`.
+
+The step writes the `weyl` block (counts, net chirality, orbits, E_F and the model's
+charge-neutral level), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,
+its energy against E_F and the charge-neutral level, the gap, both chiralities, class,
+type, velocities and flux cube) and `Out/weyl_nodes_bz.png`.
+
 ### Quantum geometry of the PythTB engine
 
 `QUEER_QGEOM` (alias `PYTHTB_QGEOM`) runs the Generator's quantum-geometry step: the

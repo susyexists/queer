@@ -18,6 +18,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +28,7 @@ sys.path.insert(0, str(ROOT / "tests" / "numerical"))
 from openmx_files import qwz_spinor_scfout  # noqa: E402
 from tight_binding_models import haldane  # noqa: E402
 from wannier90_files import Wannier90Job  # noqa: E402
+from weyl_models import two_node  # noqa: E402
 
 LAYER_PATH = {
     "segments": [
@@ -53,6 +55,7 @@ STEPS = {
         "occupation_mesh": 21,
     },
     "QUEER_LZ_HALL": {"lz_scan_mesh": 24, "hall_field_points": 3, "hall_harmonics_max": 3},
+    "QUEER_WEYL": {"occupied_bands": 1, "weyl_mesh_spacing_invA": 0.6},
 }
 # OpenMX steps: their PyATB function block, read from the staged scfout.
 OPENMX_STEPS = {
@@ -78,6 +81,7 @@ STEP_BLOCKS = {
     "QUEER_SLAB": "slab",
     "QUEER_QGEOM": "qgeom",
     "QUEER_LZ_HALL": "lz_hall",
+    "QUEER_WEYL": "weyl",
 }
 
 
@@ -172,8 +176,10 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     job = staged["root"] / step.lower()
     workspace = job / "ws"
     workspace.mkdir(parents=True)
-    model = haldane(staggered=0.2)
-    Wannier90Job(model.translations, model.hopping_matrices, model.lattice, model.centres).write(workspace)
+    # The node search needs a 3D model; the other steps run on a layer.
+    model = two_node() if step == "QUEER_WEYL" else haldane(staggered=0.2)
+    centres = np.zeros((2, 3)) if model.centres is None else model.centres
+    Wannier90Job(model.translations, model.hopping_matrices, model.lattice, centres).write(workspace)
     (job / "params.json").write_text(json.dumps({**MODEL, **STEPS[step]}))
     finished = python(
         ["-m", "queer", "generator", "run", "--step", step, "--params", "params.json", "--workspace", "ws"],
@@ -184,7 +190,7 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     assert finished.returncode == 0, (finished.stderr[-2000:], document.get("error"))
     assert document["status"] == "ok" and document["engine"] == "queer"
     # QUEER's own steps reproduce no PythTB step.
-    counterpart = None if step == "QUEER_LZ_HALL" else step.replace("QUEER", "PYTHTB")
+    counterpart = None if step in ("QUEER_LZ_HALL", "QUEER_WEYL") else step.replace("QUEER", "PYTHTB")
     assert document["step_type"] == step and document["counterpart_step_type"] == counterpart
     provenance = document["provenance"]
     assert provenance["queer_version"] == staged["version"]

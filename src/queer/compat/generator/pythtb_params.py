@@ -13,6 +13,9 @@ QUEER step names are ``QUEER_BANDS``, ``QUEER_TOPOLOGY``, ``QUEER_BERRY``,
 ``QUEER_SLAB`` and ``QUEER_QGEOM``. The ``PYTHTB_*`` names of the counterparts are
 accepted as aliases, so a saved PythTB parameter file replays unchanged.
 
+QUEER's own steps, ``QUEER_LZ_HALL`` and ``QUEER_WEYL``, have no PythTB
+counterpart; their run controls are :data:`QUEER_PARAM_KEYS`.
+
 ``QUEER_QGEOM`` also accepts the driver's API-only quantum-geometry keys
 (:data:`API_PARAM_KEYS`) and two QUEER-only replay controls
 (:data:`QUEER_PARAM_KEYS`): ``qgeom_time_stop`` (default true) false turns the time
@@ -42,7 +45,8 @@ COUNTERPARTS: Mapping[str, str] = MappingProxyType(
 )
 # QUEER's own steps on the same model files, with no PythTB counterpart.
 STEP_LZ_HALL = "QUEER_LZ_HALL"
-QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL,)
+STEP_WEYL = "QUEER_WEYL"
+QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL, STEP_WEYL)
 ALL_STEPS: tuple[str, ...] = STEP_TYPES + QUEER_ONLY_STEPS
 ALIASES: Mapping[str, str] = MappingProxyType({value: key for key, value in COUNTERPARTS.items()})
 
@@ -144,6 +148,16 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "lz_scan_mesh": 96,
         "lz_origin_frac": None,
         "lz_window_invA": None,
+        # The node search (QUEER_WEYL only).
+        "weyl_mesh_spacing_invA": 0.03,
+        "weyl_gap_tol_meV": 0.001,
+        "weyl_symmetry": True,
+        "weyl_sym_tol_meV": 10.0,
+        "weyl_offset_pass": True,
+        "weyl_refine_factor": 4,
+        "weyl_max_seeds": 4000,
+        "weyl_chirality_radius_invA": 0.02,
+        "weyl_energy_window_eV": None,
     }
 )
 
@@ -213,6 +227,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         ),
         STEP_SLAB: ("slab_axis", "slab_cells", "slab_kpoints", "slab_window_eV", "edge_cells"),
         STEP_LZ_HALL: _OCCUPATION_KEYS,
+        STEP_WEYL: ("occupied_bands",),
         STEP_QGEOM: (
             "position_operator",
             "occupied_bands",
@@ -256,8 +271,23 @@ LZ_HALL_KEYS = (
     "quadrature_du",
     "lz_scan_mesh",
 )
+WEYL_KEYS = (
+    "weyl_mesh_spacing_invA",
+    "weyl_gap_tol_meV",
+    "weyl_symmetry",
+    "weyl_sym_tol_meV",
+    "weyl_offset_pass",
+    "weyl_refine_factor",
+    "weyl_max_seeds",
+    "weyl_chirality_radius_invA",
+    "weyl_energy_window_eV",
+)
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {STEP_QGEOM: ("qgeom_time_stop", "qgeom_replay_vertices"), STEP_LZ_HALL: LZ_HALL_KEYS}
+    {
+        STEP_QGEOM: ("qgeom_time_stop", "qgeom_replay_vertices"),
+        STEP_LZ_HALL: LZ_HALL_KEYS,
+        STEP_WEYL: WEYL_KEYS,
+    }
 )
 
 # The Generator catalog's kinds and bounds. ``ws_correction`` also accepts
@@ -330,6 +360,23 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "hall_preset": {"kind": "select", "options": ("paper", "paper_figures", "physical")},
             "quadrature_du": {"kind": "number", "min_exclusive": 0},
             "lz_scan_mesh": {"kind": "integer", "min": 16, "max": 1024},
+        },
+        STEP_WEYL: {
+            "occupied_bands": {"kind": "integer", "min": 1},
+            "weyl_mesh_spacing_invA": {"kind": "number", "min": 0.005, "max": 2.0, "unit": "1/Angstrom"},
+            "weyl_gap_tol_meV": {"kind": "number", "min_exclusive": 0, "max": 10, "unit": "meV"},
+            "weyl_symmetry": {"kind": "boolean"},
+            "weyl_sym_tol_meV": {"kind": "number", "min_exclusive": 0, "max": 1000, "unit": "meV"},
+            "weyl_offset_pass": {"kind": "boolean"},
+            "weyl_refine_factor": {"kind": "integer", "min": 2, "max": 8},
+            "weyl_max_seeds": {"kind": "integer", "min": 1, "max": 100000},
+            "weyl_chirality_radius_invA": {
+                "kind": "number",
+                "min_exclusive": 0,
+                "max": 0.2,
+                "unit": "1/Angstrom",
+            },
+            "weyl_energy_window_eV": {"kind": "float_vector", "shape": 2, "ordered": True, "unit": "eV"},
         },
         STEP_QGEOM: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},
