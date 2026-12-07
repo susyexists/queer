@@ -1,5 +1,22 @@
 # Migration notes
 
+## QUEER 1.8.0 Weyl points of a Wannier model
+
+New, nothing else changes:
+
+- **`queer.observables.nodes.weyl_points`** finds the nodes of the band pair (N, N+1) of a
+  3D model. It scans the gap with cone-aware subdivision and an offset pass, refines with
+  two-band Gauss-Newton steps, completes orbits under the lattice operations the spectrum
+  keeps, and gives each node an integer chirality from the FHS Berry flux through a cube
+  (sign: H = +k.sigma has +1), a class and a type. `status` is `complete` only with zero
+  net chirality, closed orbits and nothing new on the offset mesh.
+- **`QUEER_WEYL`**, a QUEER-only Generator step on the Wannier steps' model, with the
+  `weyl_*` settings. Its filling is `occupied_bands` or the charge-neutral count from
+  `nelect` and the `.eig`; it writes the `weyl` block, `Out/weyl_nodes.json` and
+  `Out/weyl_nodes_bz.png`.
+- `queer_time_budget` joins `ERROR_CODES`.
+- `find_nodes` and `chirality` keep their behaviour.
+
 ## QUEER 1.7.2 The small-gap note names what the step computes
 
 The `small_gap` warning (an isolated set whose refined gap is under 5 meV) now names
