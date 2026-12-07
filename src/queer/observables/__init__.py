@@ -18,6 +18,7 @@ for _module, _names in {
     ),
     "surface": ("surface_state", "slab_edge_spectrum"),
     "topology": ("wilson_plane",),
+    "nodes": ("weyl_points",),
     "unfolding": ("bandunfolding", "bandunfolding_spin_texture"),
     "geometry": (
         "berry_curvature",
