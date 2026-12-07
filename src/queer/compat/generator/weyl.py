@@ -226,13 +226,26 @@ def node_records(result) -> list[dict[str, Any]]:
 # Red and blue poles (validated for colour-blind separation); the marker shape repeats the sign.
 STYLE = {1: ("#ec4647", "^", "chirality > 0"), -1: ("#257de0", "v", "chirality < 0")}
 NEUTRAL = "#8c8c8c"
+SHARED = ("#5b4a8a", "D", "+ and - share the projection")
+
+
+def shared_projection(points: np.ndarray, sign: np.ndarray, tol: float) -> np.ndarray:
+    """Which projected points coincide with a point of the opposite chirality sign.
+
+    Mirror partners of opposite charge project onto one point, where either marker would hide the other.
+    """
+    if len(points) > 4000:
+        return np.zeros(len(points), dtype=bool)
+    near = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=-1) <= tol
+    opposite = (sign[:, None] * sign[None, :]) < 0
+    return np.asarray((near & opposite).any(axis=1))
 
 
 def plot_nodes(context: WannierStepContext, nodes: list[dict[str, Any]]) -> None:
     """Three Cartesian projections of the nodes, coloured and shaped by the sign of the chirality."""
     if not nodes:
         return
-    figure = new_figure((12, 4.4))
+    figure = new_figure((12, 4.8))
     if figure is None:
         return
     try:
@@ -243,14 +256,16 @@ def plot_nodes(context: WannierStepContext, nodes: list[dict[str, Any]]) -> None
         # One symmetric range for every panel, so distances read alike across them.
         limit = 1.15 * max(float(np.abs(k).max()), 0.05)
         axes = figure.subplots(1, 3)
+        legend: dict[str, Any] = {}
         for ax, (a, b) in zip(axes, ((0, 1), (0, 2), (1, 2)), strict=True):
             other = sign == 0
+            shared = shared_projection(k[:, (a, b)], sign, 2e-3 * limit)
             if other.any():
                 ax.scatter(
                     k[other, a], k[other, b], s=14, color=NEUTRAL, label="uncounted (line, unresolved)"
                 )
-            for value, (color, marker, label) in STYLE.items():
-                mask = sign == value
+            series = [(sign == value) & ~shared for value in STYLE] + [shared]
+            for mask, (color, marker, label) in zip(series, (*STYLE.values(), SHARED), strict=True):
                 if mask.any():
                     ax.scatter(
                         k[mask, a],
@@ -262,6 +277,8 @@ def plot_nodes(context: WannierStepContext, nodes: list[dict[str, Any]]) -> None
                         linewidths=1.5,
                         label=label,
                     )
+            for handle, label in zip(*ax.get_legend_handles_labels(), strict=True):
+                legend.setdefault(label, handle)
             ax.set_xlim(-limit, limit)
             ax.set_ylim(-limit, limit)
             ax.set_aspect("equal")
@@ -269,7 +286,9 @@ def plot_nodes(context: WannierStepContext, nodes: list[dict[str, Any]]) -> None
             ax.set_ylabel(f"k{'xyz'[b]} (1/A)")
             ax.grid(color="#e5e5e5", linewidth=0.6)
             ax.set_axisbelow(True)
-        axes[0].legend(fontsize=7, loc="upper left")
+        figure.legend(
+            list(legend.values()), list(legend), loc="outside lower center", ncols=len(legend), fontsize=8
+        )
         figure.suptitle(
             f"{len(nodes)} nodes of the band pair, projected (larger markers: |chirality| > 1)", fontsize=10
         )

@@ -673,11 +673,15 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   every chirality resolved; `exhaustive` is always false.
 - `weyl_energy_window_eV` (relative to E_F) keeps only the nodes inside it, and
   `time_budget_s` stops the step with `queer_time_budget`.
+- Against other codes: Z2Pack's sphere Chern numbers carry the same sign. WannierTools
+  2.7.2's `WeylChirality` reports the opposite sign (an exact two-node model shows it), and
+  WannierTools reads no `wsvec`, so compare its nodes with this step at `ws_correction: off`.
 
 The step writes the `weyl` block (counts, net chirality, orbits, E_F and the model's
 charge-neutral level), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,
 its energy against E_F and the charge-neutral level, the gap, both chiralities, class,
-type, velocities and flux cube) and `Out/weyl_nodes_bz.png`.
+type, velocities and flux cube) and `Out/weyl_nodes_bz.png`, where opposite charges that
+project onto one point get a marker of their own.
 
 ### Quantum geometry of the PythTB engine
 

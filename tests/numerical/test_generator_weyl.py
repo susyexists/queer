@@ -17,7 +17,7 @@ from weyl_models import two_node
 from queer.compat.generator.pythtb_params import translate_pythtb
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import capabilities, run
-from queer.compat.generator.weyl import settings
+from queer.compat.generator.weyl import settings, shared_projection
 
 FAST = {
     "step_type": "QUEER_WEYL",
@@ -143,3 +143,10 @@ def test_false_switches_stay_false():
     options = settings(params)
     assert options["symmetry"] is False and options["offset_pass"] is False
     assert options["gap_tol"] == pytest.approx(1e-6) and options["energy_window"] is None
+
+
+def test_the_figure_marks_opposite_charges_that_share_a_projection():
+    # Mirror partners project onto one point in two of the three panels.
+    points = np.array([[0.1, 0.5], [0.1, 0.5], [0.3, 0.2], [0.3, 0.2], [0.0, 0.0], [0.0, 0.0]])
+    sign = np.array([1, -1, 1, 1, 1, 0])
+    assert shared_projection(points, sign, 1e-6).tolist() == [True, True, False, False, False, False]
