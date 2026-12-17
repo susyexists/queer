@@ -1,6 +1,6 @@
 # Migration notes
 
-## Unreleased: Weyl points of nearly degenerate band pairs
+## QUEER 1.8.1 Weyl points of nearly degenerate band pairs
 
 `weyl_points` and `QUEER_WEYL` keep their settings; results gain fields.
 
