@@ -1,5 +1,21 @@
 # Migration notes
 
+## Unreleased: Weyl points of nearly degenerate band pairs
+
+`weyl_points` and `QUEER_WEYL` keep their settings; results gain fields.
+
+- A spent time budget no longer discards found nodes: once touching points are known the
+  remaining stages are skipped and named in `skipped_stages`. The step writes
+  `Out/weyl_nodes_checkpoint.json` before any chirality.
+- The flux surface is the cube in the node's own metric and halves until its half-size
+  copy agrees, so flat cones and close neighbours resolve. `chirality_source` says
+  `flux`, `local_model` (sign det J, where no flux was had) or `none`.
+- A lattice operation must also hold within a tenth of the pair's median splitting
+  (`sym_tol_used_eV`).
+- An `energy_window` search is not asked for a zero chirality sum (`net_chirality_scope`).
+- Avoided minima are listed once each; the search reuses one worker pool, which makes the
+  refinement and the flux of a large model many times faster.
+
 ## QUEER 1.8.0 Weyl points of a Wannier model
 
 New, nothing else changes:

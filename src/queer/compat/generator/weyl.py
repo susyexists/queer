@@ -44,6 +44,7 @@ from .results import (
 from .wannier_steps import WannierStepContext
 
 NODES_FILE = f"{OUT_DIR}/weyl_nodes.json"
+CHECKPOINT_FILE = f"{OUT_DIR}/weyl_nodes_checkpoint.json"
 ORIGINS = ("primary", "offset", "symmetry")
 # Matrices of n_orb^2 a k-point holds at once in the search (H, its three
 # derivatives and the eigenvectors).
@@ -109,6 +110,22 @@ def run_weyl(context: WannierStepContext) -> None:
     reciprocal = np.asarray(context.model.g_vec, dtype=float)
     points = int(np.prod([max(2, np.ceil(np.linalg.norm(b) / spacing)) for b in reciprocal]))
     execution = context.parallel("Weyl node search", MATRICES_PER_K, points)
+
+    def checkpoint(state: dict[str, Any]) -> None:
+        # The touching points reach the disk before any chirality: a killed job keeps them.
+        write_json_atomic(
+            context.workspace / CHECKPOINT_FILE,
+            {
+                "stage": state["stage"],
+                "band_pair": state["band_pair"],
+                "k_frac": np.asarray(state["kpoints"], float),
+                "k_cart_invA": np.asarray(state["kpoints_cartesian"], float),
+                "energy_eV": np.asarray(state["energy"], float),
+                "gap_eV": np.asarray(state["gap"], float),
+                "note": "touching points before chirality; weyl_nodes.json replaces this file",
+            },
+        )
+
     try:
         result = weyl_points(
             context.model,
@@ -116,6 +133,7 @@ def run_weyl(context: WannierStepContext) -> None:
             execution=execution,
             deadline=started + budget if budget else None,
             log=context.log,
+            checkpoint=checkpoint,
             **options,
         )
     except TimeoutError as error:
@@ -140,6 +158,11 @@ def run_weyl(context: WannierStepContext) -> None:
         n_nodes=len(counted),
         counts=meta["counts"],
         net_chirality=meta["net_chirality"],
+        net_chirality_scope=meta["net_chirality_scope"],
+        chirality_from_local_model=sum(1 for n in nodes if n["chirality_source"] == "local_model"),
+        skipped_stages=meta["skipped_stages"],
+        sym_tol_used_eV=meta["sym_tol_used_eV"],
+        pair_gap_median_eV=meta["pair_gap_median_eV"],
         n_type_ii=sum(1 for n in counted if n["type"] == "II"),
         energy_range_eV=[min(energies), max(energies)] if energies else None,
         fermi_energy_eV=meta["fermi_energy_eV"],
@@ -171,10 +194,13 @@ def run_weyl(context: WannierStepContext) -> None:
                 "energy_eV": "relative to the step's E_F",
                 "energy_cnp_eV": "relative to the model's charge-neutral level on the scan mesh",
                 "chirality": meta["chirality_convention"],
+                "chirality_source": "flux: the integer surface flux; local_model: sign det J of the "
+                "two-band model at the node (no flux was had); none: undetermined",
                 "type": "II when |J^-T t| > 1 (the cone tips over), I otherwise",
             },
         },
     )
+    (context.workspace / CHECKPOINT_FILE).unlink(missing_ok=True)
     record.add_output(NODES_FILE, "Weyl points (data)", "data")
     plot_nodes(context, nodes)
     context.log(
@@ -200,6 +226,8 @@ def node_records(result) -> list[dict[str, Any]]:
                 "chirality": int(result["chirality"][i]),
                 "chirality_det_J": int(result["chirality_det"][i]),
                 "chirality_resolved": bool(result["chirality_resolved"][i]),
+                "chirality_source": result.metadata["chirality_sources"][int(result["chirality_source"][i])],
+                "larger_surface_differs": bool(result["larger_surface_differs"][i]),
                 "k_frac": [float(x) for x in result["kpoints"][i]],
                 "k_cart_invA": [float(x) for x in result["kpoints_cartesian"][i]],
                 "energy_eV": energy,

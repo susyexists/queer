@@ -18,28 +18,41 @@ comes from the model's own data:
    Vanderbilt, PRB 92, 085138 (2015)). Stalled seeds fall back to a compass
    search on Delta^2. A node is a point with Delta <= ``gap_tol``.
 3. **Symmetry.** Candidate operations are the lattice's point group; one is
-   kept only when the spectrum near the pair is invariant within ``sym_tol``
-   at 64 random k, so magnetism or a symmetry-breaking Wannier fit drops
-   operations by itself. Images of every node seed the search again (orbit
+   kept only when the spectrum near the pair is invariant at 64 random k
+   within ``sym_tol`` and within a tenth of the pair's median splitting there
+   (an operation that moves the bands by more than the pair is split says
+   nothing about where the pair touches), so magnetism or a symmetry-breaking
+   Wannier fit drops operations by itself. Images of every node seed the search again (orbit
    completion) and group the nodes into orbits. Chiralities of images are
    computed, never inferred: a k-map does not say whether an operation is
    unitary or antiunitary.
 4. **Chirality.** The Berry flux of the occupied manifold (bands 1..N, or the
    block of top occupied bands isolated on the surface when the full set does
    not fit in memory) through a cube around the node, from Fukui-Hatsugai-
-   Suzuki link variables: an integer by construction. The cube's half edge is
-   at most 0.4 x the distance to the nearest other node; it halves while the
-   gap on the surface is below 100 ``gap_tol``. Face meshes double until two
-   levels agree with every plaquette flux below pi/3, and the cube of half the
-   size must give the same integer. Convention: H = +k.sigma has +1.
+   Suzuki link variables: an integer by construction. The surface is the cube
+   in the node's own metric, q = r V diag(s_min / s) V^T v for J = U S V^T, so
+   a cone opens the same gap 2 r s_min on every face however anisotropic it
+   is; r is at most 0.4 x the distance to the nearest other node. Face meshes
+   double until two levels agree with every plaquette flux below pi/3, and the
+   surface of half the size must give the same integer. The surface halves
+   while the gap on it is below a quarter of the cone's, the flux does not
+   converge or the half-size copy disagrees (Z2Pack and WloopPHI: relative
+   criteria, and the smaller surface is the easier one). Nodes nearest the
+   energy of interest go first. Where no flux is had (not converged, or the
+   time budget ended) a full-rank crossing of two isolated bands takes its
+   charge sign det J from the local model, marked ``local_model``.
+   Convention: H = +k.sigma has +1.
 5. **Classes.** ``weyl`` (|chi| = 1), ``higher_order`` (|chi| >= 2),
    ``zero_charge`` (chi = 0, e.g. a fourfold Dirac point), ``nodal_line``
    (Newton started off the node along J's null direction lands elsewhere on
    the touching set) and ``unresolved``. Type II when |J^-T t| > 1.
 6. **Status.** ``complete`` needs the chiralities to sum to zero (Nielsen-
-   Ninomiya), every symmetry image to hold a node, the offset pass to find
-   nothing new, no cone-like seed dropped and no chirality unresolved. A mesh
-   search cannot prove absence: ``exhaustive`` is always false.
+   Ninomiya; over the whole zone only, so not asked of an ``energy_window``
+   search), every symmetry image to hold a node, the offset pass to find
+   nothing new, no cone-like seed dropped, every chirality from a flux and no
+   stage skipped. A mesh search cannot prove absence: ``exhaustive`` is always
+   false. Once touching points are known a spent time budget skips the
+   remaining stages instead of discarding the points.
 """
 
 from __future__ import annotations
@@ -65,6 +78,18 @@ K_TOLERANCE = 1e-9
 DEDUPE_INV_A = 1e-6
 FALLBACK_SEEDS = 64
 STATE_BYTES_LIMIT = 512 * 1024**2
+# A batch below this many (k-points x bands^3) is diagonalised in the caller: a pool costs more.
+INLINE_WORK = 1e8
+SOURCES = ("none", "flux", "local_model")
+SHRINKS = 8
+# The surface gap a linear cone would show, and the share of it that must be there.
+SURFACE_GAP_SHARE = 0.25
+# A symmetry must hold to this share of the pair's typical splitting to carry its nodes.
+SYMMETRY_GAP_SHARE = 0.1
+# Avoided minima closer than this share of a mesh step are one minimum.
+FEATURE_SHARE = 0.05
+COMPASS_ITERATIONS = 200
+COMPASS_STEP_MIN = 1e-8
 SUBMESH_POINT_LIMIT = 4_000_000
 
 
@@ -87,6 +112,8 @@ class _Table:
     def _chunks(self, points: np.ndarray, matrices_per_k: int) -> list[np.ndarray]:
         per_k = 16 * self.nbnd**2 * matrices_per_k + 32 * len(self.translations)
         size = self.options.bounded_batch_size(per_k)
+        if self.options.workers > 1 and len(points) * self.nbnd**3 > INLINE_WORK:
+            size = min(size, max(1, math.ceil(len(points) / self.options.workers)))
         return [points[start : start + size] for start in range(0, len(points), size)]
 
     def _map(self, function: Callable, points: np.ndarray, matrices_per_k: int, *extra) -> list:
@@ -123,6 +150,7 @@ class _Table:
         )
 
     def states(self, points: np.ndarray, block: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+        """Every band energy and the eigenvectors of bands ``block`` at ``points``."""
         parts = self._map(_states_task, points, 3, block)
         return np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
 
@@ -142,8 +170,12 @@ def _states_task(translations, hopping, points, block):
     return energies, vectors[:, :, block[0] : block[1]]
 
 
+def _expired(deadline: float | None) -> bool:
+    return deadline is not None and time.time() > deadline
+
+
 def _deadline(deadline: float | None, stage: str) -> None:
-    if deadline is not None and time.time() > deadline:
+    if _expired(deadline):
         raise TimeoutError(f"the node search ran out of its time budget during {stage}")
 
 
@@ -163,6 +195,7 @@ def weyl_points(
     execution: ExecutionOptions | None = None,
     deadline: float | None = None,
     log: Callable[[str], None] | None = None,
+    checkpoint: Callable[[dict[str, Any]], None] | None = None,
 ) -> ObservableResult:
     """Nodes of the band pair (``occupied_bands``, ``occupied_bands`` + 1) of a 3D table model.
 
@@ -170,11 +203,50 @@ def weyl_points(
     ``g_vec`` and ``fermi_energy`` (a :class:`~queer.models.wannier.WannierModel`).
     Energies in the result are relative to ``fermi_energy`` (eV), lengths in
     Angstrom^-1. ``energy_window`` (eV, relative) keeps only nodes inside it.
-    ``deadline`` (epoch seconds) raises :class:`TimeoutError` between stages.
+    ``deadline`` (epoch seconds) raises :class:`TimeoutError` while no touching
+    point is known; after that the remaining stages are skipped and the result
+    says so. ``checkpoint`` receives the touching points as soon as they are
+    refined, before any chirality.
     See the module docstring for the method and the result's metadata.
     """
-    started = time.time()
     table = _Table(model, execution)
+    # One pool for the whole search: every batch below reuses it and its copy of the table.
+    with execution_session(table.options):
+        return _search(
+            table,
+            occupied_bands,
+            mesh_spacing,
+            gap_tol,
+            symmetry,
+            sym_tol,
+            offset_pass,
+            refine_factor,
+            max_seeds,
+            chirality_radius,
+            energy_window,
+            deadline,
+            log,
+            checkpoint,
+        )
+
+
+def _search(
+    table,
+    occupied_bands,
+    mesh_spacing,
+    gap_tol,
+    symmetry,
+    sym_tol,
+    offset_pass,
+    refine_factor,
+    max_seeds,
+    chirality_radius,
+    energy_window,
+    deadline,
+    log,
+    checkpoint,
+) -> ObservableResult:
+    started = time.time()
     n_occ = _validated(
         table,
         occupied_bands,
@@ -207,8 +279,15 @@ def weyl_points(
     say(f"node refinement: {len(nodes)} touching points, {len(avoided)} avoided minima")
     _deadline(deadline, "the refinement")
 
+    skipped: list[str] = []
+    save = checkpoint or (lambda _state: None)
+    feature = FEATURE_SHARE * radius0
+    save(_found(table, nodes, lower, "refinement"))
+
     offset_stats: dict[str, Any] | None = None
-    if offset_pass:
+    if offset_pass and _expired(deadline):
+        skipped.append("the offset pass")
+    elif offset_pass:
         shifted = _scan(table, divisions, lower, np.full(3, 0.5))
         extra, offset_stats = _seeds(
             table, shifted, divisions, steps, lower, refine_factor, max_seeds, window
@@ -218,12 +297,16 @@ def weyl_points(
         origin += ["offset"] * added
         avoided = avoided + more_avoided
         say(f"offset pass: {len(found)} touching points, {added} new")
-        _deadline(deadline, "the offset pass")
+        save(_found(table, nodes, lower, "offset pass"))
 
-    operations = _symmetry(table, lower) if symmetry else _identity()
-    kept = [op for op in operations if op["deviation_eV"] <= sym_tol]
+    operations, sym_scale = _symmetry(table, lower) if symmetry else (_identity(), None)
+    sym_used = sym_tol if sym_scale is None else min(sym_tol, SYMMETRY_GAP_SHARE * sym_scale)
+    kept = [op for op in operations if op["deviation_eV"] <= sym_used]
     completion_new = 0
     for _ in range(3):
+        if _expired(deadline):
+            skipped.append("the symmetry completion")
+            break
         images = _missing_images(table, nodes, kept)
         if not len(images):
             break
@@ -233,9 +316,13 @@ def weyl_points(
         completion_new += added
         if not added:
             break
-    _deadline(deadline, "the symmetry completion")
+    if completion_new:
+        save(_found(table, nodes, lower, "symmetry completion"))
+    timings["search_s"] = time.time() - started
 
-    records = _characterize(table, nodes, n_occ, gap_tol, chirality_radius, radius0, deadline)
+    centre = 0.0 if window is None else 0.5 * (window[0] + window[1])
+    records = _characterize(table, nodes, n_occ, gap_tol, chirality_radius, radius0, deadline, centre)
+    say(f"chirality: {sum(1 for r in records if r['source'] == 'flux')} of {len(records)} from the flux")
     point = np.asarray([r["class"] != "nodal_line" for r in records], bool)
     orbits, missing = _orbits(table, nodes, kept, point)
     offset_new = sum(1 for o, p in zip(origin, point, strict=True) if o == "offset" and p)
@@ -252,6 +339,10 @@ def weyl_points(
             mesh_spacing=mesh_spacing,
             gap_tol=gap_tol,
             sym_tol=sym_tol,
+            sym_used=sym_used,
+            sym_scale=sym_scale,
+            skipped=skipped,
+            feature=feature,
             energy_window=window,
             seed_stats=seed_stats,
             offset_stats=offset_stats,
@@ -409,17 +500,28 @@ def _newton(table: _Table, starts: np.ndarray, lower: int, radius0: float, gap_t
 
 
 def _compass(table: _Table, starts: np.ndarray, lower: int, step: float) -> np.ndarray:
-    from ..compat.generator.occupation import refine_minimum
+    """Compass search on the gap from every start at once: one batch of stencils per iteration."""
+    from ..compat.generator.occupation import stencil
 
-    out = []
-    for start in starts:
-
-        def squared(points):
-            return table.scan(np.asarray(points, float).reshape(-1, 3), lower)[0] ** 2
-
-        _, point, _ = refine_minimum(squared, start, [0, 1, 2], step, step_min=1e-10)
-        out.append(point)
-    return np.asarray(out).reshape(-1, 3)
+    offsets = np.asarray(stencil([0, 1, 2]), float)[1:]
+    centres = np.asarray(starts, float).reshape(-1, 3).copy()
+    if not len(centres):
+        return centres
+    best = table.scan(centres, lower)[0].copy()
+    size = np.full(len(centres), float(step))
+    for _ in range(COMPASS_ITERATIONS):
+        active = np.flatnonzero(size >= COMPASS_STEP_MIN)
+        if not len(active):
+            break
+        trial = centres[active, None, :] + size[active, None, None] * offsets[None, :, :]
+        got = table.scan(trial.reshape(-1, 3), lower)[0].reshape(len(active), len(offsets))
+        nearest = got.argmin(axis=1)
+        value = got[np.arange(len(active)), nearest]
+        better = value < best[active]
+        centres[active[better]] = trial[better, nearest[better]]
+        best[active[better]] = value[better]
+        size[active[~better]] *= 0.5
+    return centres
 
 
 def _converge(table, seeds, lower, radius0, gap_tol, window) -> tuple[np.ndarray, list[dict[str, Any]]]:
@@ -441,17 +543,46 @@ def _converge(table, seeds, lower, radius0, gap_tol, window) -> tuple[np.ndarray
         energies = linear.mid[touching] - table.fermi
         touching = touching[(energies >= window[0]) & (energies <= window[1])]
     nodes, _ = _merge(table, np.empty((0, 3)), points[touching])
-    avoided = []
     open_ = np.flatnonzero(linear.gap > gap_tol)
-    for index in open_[np.argsort(linear.gap[open_])][:10]:
-        avoided.append(
-            {
-                "kpoint": _centred(points[index]).tolist(),
-                "gap_eV": float(linear.gap[index]),
-                "energy_eV": float(linear.mid[index] - table.fermi),
-            }
-        )
-    return nodes, avoided
+    avoided = [
+        {
+            "kpoint": _centred(points[index]).tolist(),
+            "gap_eV": float(linear.gap[index]),
+            "energy_eV": float(linear.mid[index] - table.fermi),
+        }
+        for index in open_
+    ]
+    return nodes, _distinct_avoided(table, avoided, FEATURE_SHARE * radius0)
+
+
+def _distinct_avoided(table: _Table, avoided: list[dict[str, Any]], feature: float) -> list[dict[str, Any]]:
+    """The ten lowest avoided minima, one per cluster of ``feature`` (Angstrom^-1)."""
+    kept: list[dict[str, Any]] = []
+    for item in sorted(avoided, key=lambda entry: entry["gap_eV"]):
+        if kept:
+            others = np.asarray([entry["kpoint"] for entry in kept], float)
+            near = kernels.periodic_distance(np.asarray(item["kpoint"], float), others, table.reciprocal)
+            if float(np.min(near)) < feature:
+                continue
+        kept.append(item)
+        if len(kept) == 10:
+            break
+    return kept
+
+
+def _found(table: _Table, nodes: np.ndarray, lower: int, stage: str) -> dict[str, Any]:
+    """The touching points known after ``stage``: what a checkpoint keeps before any chirality."""
+    centred = np.asarray([_centred(k) for k in nodes]).reshape(-1, 3)
+    state: dict[str, Any] = {"stage": stage, "kpoints": centred, "band_pair": [lower + 1, lower + 2]}
+    if len(centred):
+        linear = table.linearize(centred, lower)
+        state["energy"] = linear.mid - table.fermi
+        state["gap"] = linear.gap
+        state["kpoints_cartesian"] = np.asarray([_shortest(table, k) for k in centred])
+    else:
+        state["energy"] = state["gap"] = np.empty(0)
+        state["kpoints_cartesian"] = np.empty((0, 3))
+    return state
 
 
 def _centred(fractional: np.ndarray) -> np.ndarray:
@@ -481,11 +612,15 @@ def _identity() -> list[dict[str, Any]]:
     return [{"rotation": np.eye(3).tolist(), "det": 1, "deviation_eV": 0.0}]
 
 
-def _symmetry(table: _Table, lower: int) -> list[dict[str, Any]]:
-    """Lattice point-group operations with the spectrum's largest change under each (eV)."""
+def _symmetry(table: _Table, lower: int) -> tuple[list[dict[str, Any]], float]:
+    """Lattice point-group operations with the spectrum's largest change under each (eV).
+
+    Also the median pair gap at the samples: the scale an operation's change is judged against.
+    """
     rng = np.random.default_rng(20261207)
     samples = rng.random((SYMMETRY_SAMPLES, 3))
-    reference = table.scan(samples, lower)[2]
+    sampled = table.scan(samples, lower)
+    reference, scale = sampled[2], float(np.median(sampled[0]))
     operations = []
     for rotation in kernels.lattice_point_group(table.lattice):
         action = kernels.fractional_action(rotation, table.reciprocal)
@@ -497,7 +632,7 @@ def _symmetry(table: _Table, lower: int) -> list[dict[str, Any]]:
                 "deviation_eV": float(np.abs(moved - reference).max()),
             }
         )
-    return operations
+    return operations, scale
 
 
 def _actions(table: _Table, operations) -> list[np.ndarray]:
@@ -582,61 +717,96 @@ def _line_groups(table: _Table, nodes: np.ndarray, line: np.ndarray, step: float
 # ------------------------------------------------------------------ chirality
 
 
-def _characterize(table, nodes, n_occ, gap_tol, radius_max, radius0, deadline) -> list[dict[str, Any]]:
+def _surface_shape(singular: np.ndarray, right: np.ndarray, full_rank: bool) -> np.ndarray:
+    """The map from the unit cube to the surface around a node, in units of its half extent.
+
+    With J = U S V^T the box q = r V diag(s_min / s) V^T v has |J q| = r s_min |v|: the
+    cone's gap is the same on every face however anisotropic its velocities are. The
+    map is symmetric positive, so the surface keeps its orientation.
+    """
+    if not full_rank:
+        return np.eye(3)
+    return right.T @ np.diag(singular[-1] / singular) @ right
+
+
+def _characterize(
+    table, nodes, n_occ, gap_tol, radius_max, radius0, deadline, centre
+) -> list[dict[str, Any]]:
     lower = n_occ - 1
-    records: list[dict[str, Any]] = []
     if not len(nodes):
-        return records
+        return []
     linear = table.linearize(nodes, lower)
     distance = kernels.periodic_distance(nodes, nodes, table.reciprocal)
     np.fill_diagonal(distance, np.inf)
-    floor = 100.0 * gap_tol
+    isolation = 100.0 * gap_tol
     ratios = kernels.type_ii_ratio(linear.jacobian, linear.tilt)
-    for i, node in enumerate(nodes):
-        _deadline(deadline, "the chirality of node %d" % i)
+    records: list[dict[str, Any] | None] = [None] * len(nodes)
+    # Nearest the energy of interest first: a time budget then spends itself where it matters.
+    for i in np.argsort(np.abs(linear.mid - table.fermi - centre), kind="stable"):
+        node = nodes[i]
         jacobian = linear.jacobian[i]
         _, singular, right = np.linalg.svd(jacobian)
         full_rank = bool(singular[-1] > 1e-3 * max(singular[0], 1e-300))
+        multifold = bool(min(linear.below[i], linear.above[i]) <= isolation)
         radius = min(radius_max, 0.4 * float(distance[i].min()), radius0)
-        flux = _cube_chirality(table, node, n_occ, radius, floor)
+        shape = _surface_shape(singular, right, full_rank)
+        # A linear cone opens 2 r s_min on the shaped surface; without one the old absolute floor.
+        slope = 2.0 * SURFACE_GAP_SHARE * float(singular[-1]) if full_rank else 0.0
+        late = _expired(deadline)
+        if late:
+            flux = {**_no_flux(n_occ, radius), "resolved": False, "differs": False}
+        else:
+            flux = _cube_chirality(table, node, n_occ, radius, shape, slope, isolation, deadline)
         line = False
-        if not full_rank or not flux["resolved"]:
+        if not late and (not full_rank or not flux["resolved"]):
             line = _on_line(table, node, right[-1], 0.5 * flux["radius"], lower, radius0, gap_tol)
-        chi = int(flux["chirality"]) if flux["resolved"] else 0
+        determinant = float(np.linalg.det(jacobian))
+        chi, source = 0, "none"
         if line:
             kind = "nodal_line"
-        elif not flux["resolved"]:
-            kind = "unresolved"
-        elif abs(chi) == 1:
-            kind = "weyl"
-        elif abs(chi) >= 2:
-            kind = "higher_order"
+        elif flux["resolved"]:
+            chi, source = int(flux["chirality"]), "flux"
+            kind = "weyl" if abs(chi) == 1 else ("higher_order" if abs(chi) >= 2 else "zero_charge")
+        elif full_rank and not multifold:
+            # A linear crossing of two isolated bands has the charge sign det J exactly.
+            chi, source, kind = int(np.sign(determinant)), "local_model", "weyl"
         else:
-            kind = "zero_charge"
-        determinant = float(np.linalg.det(jacobian))
-        records.append(
-            {
-                "class": kind,
-                "chirality": chi if kind != "nodal_line" else 0,
-                "resolved": bool(flux["resolved"]) and kind != "nodal_line",
-                "chirality_det": int(np.sign(determinant)) if full_rank else 0,
-                "full_rank": full_rank,
-                "velocity": singular,
-                "tilt": linear.tilt[i],
-                "type_ii_ratio": float(ratios[i]),
-                "energy": float(linear.mid[i] - table.fermi),
-                "gap": float(linear.gap[i]),
-                "below": float(linear.below[i]),
-                "above": float(linear.above[i]),
-                "multifold": bool(min(linear.below[i], linear.above[i]) <= floor),
-                "radius": float(flux["radius"]),
-                "mesh": int(flux["mesh"]),
-                "max_flux": float(flux["max_flux"]),
-                "surface_gap": float(flux["surface_gap"]),
-                "bands": list(flux["bands"]),
-            }
-        )
-    return records
+            kind = "unresolved"
+        records[i] = {
+            "class": kind,
+            "chirality": chi,
+            "source": source,
+            "resolved": source == "flux",
+            "not_reached": late,
+            "larger_surface_differs": bool(flux["differs"]),
+            "chirality_det": int(np.sign(determinant)) if full_rank else 0,
+            "full_rank": full_rank,
+            "velocity": singular,
+            "tilt": linear.tilt[i],
+            "type_ii_ratio": float(ratios[i]),
+            "energy": float(linear.mid[i] - table.fermi),
+            "gap": float(linear.gap[i]),
+            "below": float(linear.below[i]),
+            "above": float(linear.above[i]),
+            "multifold": multifold,
+            "radius": float(flux["radius"]),
+            "mesh": int(flux["mesh"]),
+            "max_flux": float(flux["max_flux"]),
+            "surface_gap": float(flux["surface_gap"]),
+            "bands": list(flux["bands"]),
+        }
+    return [record for record in records if record is not None]
+
+
+def _no_flux(n_occ: int, radius: float) -> dict[str, Any]:
+    return {
+        "chirality": None,
+        "mesh": 0,
+        "max_flux": math.inf,
+        "surface_gap": 0.0,
+        "bands": (0, n_occ),
+        "radius": radius,
+    }
 
 
 def _occupied_block(energies: np.ndarray, n_occ: int, floor: float, n_vertices: int, nbnd: int):
@@ -649,15 +819,21 @@ def _occupied_block(energies: np.ndarray, n_occ: int, floor: float, n_vertices: 
     return 0, n_occ
 
 
-def _flux_at(table, centre_cart, radius, n_occ, n, floor):
+def _flux_at(table, centre_cart, radius, shape, n_occ, n, floor, isolation):
     vertices, plaquettes = kernels.cube_surface(n)
-    points = table.fractional(centre_cart + radius * vertices)
-    energies = table.scan(points, n_occ - 1, window=table.nbnd)[2]
+    points = table.fractional(centre_cart + radius * vertices @ shape.T)
+    if len(points) * table.nbnd * n_occ * 16 <= STATE_BYTES_LIMIT:
+        block = (0, n_occ)
+        energies, states = table.states(points, block)
+    else:
+        energies = table.scan(points, n_occ - 1, window=table.nbnd)[2]
+        block = _occupied_block(energies, n_occ, isolation, len(points), table.nbnd)
+        states = None
     gap = float((energies[:, n_occ] - energies[:, n_occ - 1]).min())
     if gap <= floor:
         return None, gap, (0, n_occ)
-    block = _occupied_block(energies, n_occ, floor, len(points), table.nbnd)
-    _, states = table.states(points, block)
+    if states is None:
+        _, states = table.states(points, block)
     edges, sides, orientation = kernels.surface_edges(plaquettes)
     links, smallest = kernels.edge_links(states, edges)
     if smallest < kernels.LINK_FLOOR:
@@ -665,11 +841,11 @@ def _flux_at(table, centre_cart, radius, n_occ, n, floor):
     return kernels.surface_flux(links, sides, orientation), gap, block
 
 
-def _cube_value(table, centre_cart, radius, n_occ, floor) -> dict[str, Any] | None:
-    """The converged flux through one cube, or None when the gap closes on its surface."""
+def _cube_value(table, centre_cart, radius, shape, n_occ, floor, isolation) -> dict[str, Any] | None:
+    """The converged flux through one surface, or None when the gap closes on it."""
     previous = None
     for n in FLUX_LEVELS:
-        result, gap, block = _flux_at(table, centre_cart, radius, n_occ, n, floor)
+        result, gap, block = _flux_at(table, centre_cart, radius, shape, n_occ, n, floor, isolation)
         if result is None:
             return None
         value, largest = result
@@ -685,39 +861,42 @@ def _cube_value(table, centre_cart, radius, n_occ, floor) -> dict[str, Any] | No
                     "radius": radius,
                 }
             previous = rounded
-    return {
-        "chirality": None,
-        "mesh": FLUX_LEVELS[-1],
-        "max_flux": math.inf,
-        "surface_gap": gap,
-        "bands": block,
-        "radius": radius,
-    }
+    return {**_no_flux(n_occ, radius), "mesh": FLUX_LEVELS[-1], "surface_gap": gap, "bands": block}
 
 
-def _cube_chirality(table, node, n_occ, radius, floor) -> dict[str, Any]:
+def _cube_chirality(table, node, n_occ, radius, shape, slope, isolation, deadline) -> dict[str, Any]:
+    """The flux through the largest surface whose half-size copy carries the same integer.
+
+    The surface halves while the gap closes on it, the flux does not converge or the
+    half-size copy disagrees: a small surface is the easy one, and one that holds a
+    second degeneracy never gives the node's own charge.
+    """
     centre = table.cartesian(node)
-    last = {
-        "chirality": None,
-        "mesh": 0,
-        "max_flux": math.inf,
-        "surface_gap": 0.0,
-        "bands": (0, n_occ),
-        "radius": radius,
-    }
-    for _ in range(5):
-        outer = _cube_value(table, centre, radius, n_occ, floor)
-        if outer is None:
-            radius *= 0.5
-            continue
-        last = outer
-        if outer["chirality"] is None:
+    cache: dict[float, dict[str, Any] | None] = {}
+
+    def value(size: float) -> dict[str, Any] | None:
+        if size not in cache:
+            floor = max(slope * size, 1e-9) if slope else isolation
+            cache[size] = _cube_value(table, centre, size, shape, n_occ, floor, isolation)
+        return cache[size]
+
+    last = _no_flux(n_occ, radius)
+    seen: int | None = None
+    for _ in range(SHRINKS):
+        if _expired(deadline):
             break
-        inner = _cube_value(table, centre, 0.5 * radius, n_occ, floor)
-        if inner is not None and inner["chirality"] == outer["chirality"]:
-            return {**outer, "resolved": True}
-        break
-    return {**last, "chirality": last["chirality"] or 0, "resolved": False}
+        outer = value(radius)
+        if outer is not None:
+            last = outer
+        if outer is not None and outer["chirality"] is not None:
+            inner = value(0.5 * radius)
+            if inner is not None and inner["chirality"] == outer["chirality"]:
+                differs = seen is not None and seen != outer["chirality"]
+                return {**outer, "resolved": True, "differs": differs}
+            if seen is None:
+                seen = outer["chirality"]
+        radius *= 0.5
+    return {**last, "chirality": last["chirality"] or 0, "resolved": False, "differs": False}
 
 
 def _on_line(table, node, direction, step, lower, radius0, gap_tol) -> bool:
@@ -744,11 +923,30 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
     counted = np.isin(classes, [CLASSES.index("weyl"), CLASSES.index("higher_order")])
     net = int(chirality[counted].sum()) if count else 0
     weyl = classes == CLASSES.index("weyl")
-    disagree = int(np.sum(weyl & (np.asarray([r["chirality_det"] for r in records], int) != chirality)))
+    source = np.asarray([SOURCES.index(r["source"]) for r in records], int)
+    from_flux = source == SOURCES.index("flux")
+    disagree = int(
+        np.sum(weyl & from_flux & (np.asarray([r["chirality_det"] for r in records], int) != chirality))
+    )
     unresolved = int(np.sum(classes == CLASSES.index("unresolved")))
+    local = int(np.sum(source == SOURCES.index("local_model")))
+    not_reached = sum(1 for r in records if r["not_reached"])
+    differs = sum(1 for r in records if r["larger_surface_differs"])
+    windowed = info["energy_window"] is not None
     reasons = []
-    if net:
+    # The charges cancel over the whole zone only: a window keeps some nodes of a set.
+    if net and not windowed:
         reasons.append(f"the chiralities sum to {net}, not zero (Nielsen-Ninomiya): nodes are missing")
+    for stage in info["skipped"]:
+        reasons.append(f"the time budget ended before {stage}")
+    if not_reached:
+        reasons.append(f"the time budget ended before the flux of {not_reached} nodes")
+    if local:
+        reasons.append(f"{local} nodes have their chirality from the local two-band model, not from a flux")
+    if differs:
+        reasons.append(
+            f"{differs} nodes: a larger surface carries another flux, so a degeneracy near them was not found"
+        )
     if info["missing_images"]:
         reasons.append(f"{info['missing_images']} symmetry images hold no node")
     if info["offset_new"]:
@@ -786,6 +984,8 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "chirality": chirality,
         "chirality_resolved": np.asarray([r["resolved"] for r in records], bool),
         "chirality_det": np.asarray([r["chirality_det"] for r in records], int),
+        "chirality_source": source,
+        "larger_surface_differs": np.asarray([r["larger_surface_differs"] for r in records], bool),
         "node_class": classes,
         "orbit": orbits,
         "origin": np.asarray([["primary", "offset", "symmetry"].index(o) for o in info["origin"]], int),
@@ -824,6 +1024,9 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "classes": list(CLASSES),
         "counts": by_class,
         "net_chirality": net,
+        "net_chirality_scope": "energy_window" if windowed else "zone",
+        "chirality_sources": list(SOURCES),
+        "skipped_stages": list(info["skipped"]),
         "band_pair": [info["n_occ"], info["n_occ"] + 1],
         "energy_reference": "fermi_energy",
         "fermi_energy_eV": table.fermi,
@@ -832,6 +1035,8 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "mesh_spacing_invA": float(info["mesh_spacing"]),
         "gap_tol_eV": float(info["gap_tol"]),
         "sym_tol_eV": float(info["sym_tol"]),
+        "sym_tol_used_eV": float(info["sym_used"]),
+        "pair_gap_median_eV": info["sym_scale"],
         "energy_window_eV": None if info["energy_window"] is None else list(info["energy_window"]),
         "seeds": info["seed_stats"],
         "offset_seeds": info["offset_stats"],
@@ -843,10 +1048,11 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "orbits": orbit_summary,
         "nodal_lines": info["lines"],
         "origins": ["primary", "offset", "symmetry"],
-        "avoided": sorted(info["avoided"], key=lambda item: item["gap_eV"])[:10],
+        "avoided": _distinct_avoided(table, info["avoided"], info["feature"]),
         "timings": info["timings"],
         "chirality_convention": "outward Berry flux / 2pi of bands 1..N (A = i<u|du>); H = +k.sigma has +1",
         "classes_note": "nodal_line and unresolved nodes carry chirality 0 and are not counted in the sum",
+        "cube_half_edge_note": "the half extent along the node's softest direction; stiffer ones are shorter",
     }
     return ObservableResult(arrays, dims, units, metadata)
 
