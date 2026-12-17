@@ -657,14 +657,22 @@ chirality, class and type:
 python -m queer generator run --step QUEER_WEYL --params queer_params.json
 ```
 
-- N is `occupied_bands`, else the charge-neutral filling from `nelect` and the staged
-  `.eig`. A semimetal has no isolated filled set, so the count at E_F is never used:
-  without either, or on a model that is not periodic in 3D, the block says
-  `applicable: false` and why.
+- N is `occupied_bands` when set. Else `weyl_fermi_range_eV` searches every pair whose two
+  bands both come within that range of E_F on the scan mesh
+  (`queer.observables.nodes.pairs_near_fermi`), nearest E_F first and at most
+  `weyl_max_pairs` (default 8), and keeps the nodes inside the range. Nodes between two
+  nearly degenerate bands below or above the gap are found this way without naming the
+  pair. `occupation` lists the candidates with their smallest gap, `pairs` holds one
+  summary per searched pair, and every node carries its `band_pair`.
+- Else N is the charge-neutral filling from `nelect` and the staged `.eig`. A semimetal
+  has no isolated filled set, so the count at E_F is never used: without any of these, or
+  on a model that is not periodic in 3D, the block says `applicable: false` and why.
 - The gap is scanned on a mesh of `weyl_mesh_spacing_invA` (default 0.03 1/A). Cone-like
   minima also seed a `weyl_refine_factor` finer sub-mesh, and two-band Gauss-Newton
   steps converge them to `weyl_gap_tol_meV`. With `weyl_offset_pass`, the half-step
-  shifted mesh repeats the scan.
+  shifted mesh repeats the scan. While a pass still finds nodes the one before missed,
+  the mesh is halved, up to `weyl_mesh_refinements` times (default 2; `mesh_levels`,
+  `mesh_converged`).
 - Lattice operations the spectrum keeps within `weyl_sym_tol_meV`, and within a tenth of
   the pair's median splitting (`pair_gap_median_eV`; the tolerance used is
   `sym_tol_used_eV`), seed the images of every node and group the nodes into orbits
@@ -677,7 +685,7 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   `weyl`, `higher_order`, `zero_charge`, `nodal_line` or `unresolved`; type II when the
   tilt tips the cone.
 - `status` is `complete` only when the chiralities sum to zero, every orbit is closed,
-  the offset mesh adds nothing, no cone-like seed was dropped (`weyl_max_seeds`), every
+  the last mesh pass adds nothing, no cone-like seed was dropped (`weyl_max_seeds`), every
   chirality comes from a flux and no stage was skipped; `exhaustive` is always false.
 - `weyl_energy_window_eV` (relative to E_F) keeps only the nodes inside it. The zero sum
   holds over the whole zone, so a window search is not asked for it

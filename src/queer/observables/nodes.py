@@ -48,8 +48,9 @@ comes from the model's own data:
    the touching set) and ``unresolved``. Type II when |J^-T t| > 1.
 6. **Status.** ``complete`` needs the chiralities to sum to zero (Nielsen-
    Ninomiya; over the whole zone only, so not asked of an ``energy_window``
-   search), every symmetry image to hold a node, the offset pass to find
-   nothing new, no cone-like seed dropped, every chirality from a flux and no
+   search), every symmetry image to hold a node, the last mesh pass to find
+   nothing new (the half-step offset pass, then meshes of half the spacing
+   while a pass still adds nodes, up to ``mesh_refinements``), no cone-like seed dropped, every chirality from a flux and no
    stage skipped. A mesh search cannot prove absence: ``exhaustive`` is always
    false. Once touching points are known a spent time budget skips the
    remaining stages instead of discarding the points.
@@ -72,6 +73,7 @@ from .result import ObservableResult
 CLASSES = ("weyl", "higher_order", "zero_charge", "nodal_line", "unresolved")
 FLUX_LEVELS = (6, 12, 24, 48)
 SCAN_WINDOW = 2
+ORIGINS = ("primary", "offset", "symmetry", "refined")
 SYMMETRY_SAMPLES = 64
 NEWTON_ITERATIONS = 80
 K_TOLERANCE = 1e-9
@@ -188,6 +190,7 @@ def weyl_points(
     symmetry: bool = True,
     sym_tol: float = 0.01,
     offset_pass: bool = True,
+    mesh_refinements: int = 2,
     refine_factor: int = 4,
     max_seeds: int = 4000,
     chirality_radius: float = 0.02,
@@ -203,6 +206,8 @@ def weyl_points(
     ``g_vec`` and ``fermi_energy`` (a :class:`~queer.models.wannier.WannierModel`).
     Energies in the result are relative to ``fermi_energy`` (eV), lengths in
     Angstrom^-1. ``energy_window`` (eV, relative) keeps only nodes inside it.
+    While a pass finds nodes the one before missed, the mesh is halved up to
+    ``mesh_refinements`` times.
     ``deadline`` (epoch seconds) raises :class:`TimeoutError` while no touching
     point is known; after that the remaining stages are skipped and the result
     says so. ``checkpoint`` receives the touching points as soon as they are
@@ -220,6 +225,7 @@ def weyl_points(
             symmetry,
             sym_tol,
             offset_pass,
+            mesh_refinements,
             refine_factor,
             max_seeds,
             chirality_radius,
@@ -230,6 +236,53 @@ def weyl_points(
         )
 
 
+def pairs_near_fermi(
+    model,
+    *,
+    fermi_range: float,
+    mesh_spacing: float = 0.03,
+    execution: ExecutionOptions | None = None,
+) -> dict[str, Any]:
+    """The band pairs (N, N+1) that can touch within ``fermi_range`` (eV) of the Fermi energy.
+
+    A node at energy E holds both bands of its pair at E, so a pair is kept when
+    band N reaches up to E_F - range and band N+1 down to E_F + range somewhere
+    on the scan mesh. ``pairs`` lists each kept N with the smallest gap of its
+    pair on the mesh and the energy there, nearest E_F first.
+    """
+    if not math.isfinite(float(fermi_range)) or float(fermi_range) <= 0:
+        raise ValueError("fermi_range must be positive")
+    if not math.isfinite(float(mesh_spacing)) or float(mesh_spacing) <= 0:
+        raise ValueError("mesh_spacing must be positive")
+    table = _Table(model, execution)
+    divisions = [max(2, math.ceil(float(np.linalg.norm(b)) / mesh_spacing)) for b in table.reciprocal]
+    with execution_session(table.options):
+        bands = table.scan(kmesh(divisions), 0, window=table.nbnd)[2] - table.fermi
+    top, bottom = bands.max(axis=0), bands.min(axis=0)
+    pairs = []
+    for lower in range(table.nbnd - 1):
+        if top[lower] < -fermi_range or bottom[lower + 1] > fermi_range:
+            continue
+        gap = bands[:, lower + 1] - bands[:, lower]
+        where = int(np.argmin(gap))
+        pairs.append(
+            {
+                "occupied_bands": lower + 1,
+                "min_gap_eV": float(gap[where]),
+                "energy_at_min_gap_eV": float(0.5 * (bands[where, lower] + bands[where, lower + 1])),
+                "band_top_eV": float(top[lower]),
+                "next_band_bottom_eV": float(bottom[lower + 1]),
+            }
+        )
+    pairs.sort(key=lambda item: (abs(item["energy_at_min_gap_eV"]), item["occupied_bands"]))
+    return {
+        "fermi_range_eV": float(fermi_range),
+        "fermi_energy_eV": table.fermi,
+        "mesh": list(map(int, divisions)),
+        "pairs": pairs,
+    }
+
+
 def _search(
     table,
     occupied_bands,
@@ -238,6 +291,7 @@ def _search(
     symmetry,
     sym_tol,
     offset_pass,
+    mesh_refinements,
     refine_factor,
     max_seeds,
     chirality_radius,
@@ -247,6 +301,12 @@ def _search(
     checkpoint,
 ) -> ObservableResult:
     started = time.time()
+    if (
+        isinstance(mesh_refinements, bool)
+        or int(mesh_refinements) != mesh_refinements
+        or mesh_refinements < 0
+    ):
+        raise ValueError("mesh_refinements must be a non-negative integer")
     n_occ = _validated(
         table,
         occupied_bands,
@@ -275,6 +335,9 @@ def _search(
 
     nodes, avoided = _converge(table, seeds, lower, radius0, gap_tol, window)
     origin = ["primary"] * len(nodes)
+    # The pass that found each node: 0 primary, 1 offset, 2.. the finer meshes, -1 a symmetry image.
+    passes = [0] * len(nodes)
+    levels: list[dict[str, Any]] = []
     timings["refine_s"] = time.time() - started - timings["scan_s"]
     say(f"node refinement: {len(nodes)} touching points, {len(avoided)} avoided minima")
     _deadline(deadline, "the refinement")
@@ -295,9 +358,30 @@ def _search(
         found, more_avoided = _converge(table, extra, lower, radius0, gap_tol, window)
         nodes, added = _merge(table, nodes, found)
         origin += ["offset"] * added
+        passes += [1] * added
         avoided = avoided + more_avoided
         say(f"offset pass: {len(found)} touching points, {added} new")
         save(_found(table, nodes, lower, "offset pass"))
+        # A pass that still finds nodes says the mesh is too coarse for this pair: halve it.
+        for level in range(1, int(mesh_refinements) + 1):
+            if not added:
+                break
+            if _expired(deadline):
+                skipped.append("the mesh refinement")
+                break
+            finer = [d * 2**level for d in divisions]
+            finer_steps = steps / 2**level
+            scan = _scan(table, finer, lower, np.zeros(3))
+            extra, stats = _seeds(table, scan, finer, finer_steps, lower, refine_factor, max_seeds, window)
+            reach = float(np.linalg.norm(finer_steps, axis=1).max())
+            found, more_avoided = _converge(table, extra, lower, reach, gap_tol, window)
+            nodes, added = _merge(table, nodes, found)
+            origin += ["refined"] * added
+            passes += [level + 1] * added
+            avoided = avoided + more_avoided
+            levels.append({"mesh": list(map(int, finer)), "new": int(added), **stats})
+            say(f"mesh {finer}: {len(found)} touching points, {added} new")
+            save(_found(table, nodes, lower, "mesh refinement"))
 
     operations, sym_scale = _symmetry(table, lower) if symmetry else (_identity(), None)
     sym_used = sym_tol if sym_scale is None else min(sym_tol, SYMMETRY_GAP_SHARE * sym_scale)
@@ -313,6 +397,7 @@ def _search(
         found, _ = _converge(table, images, lower, radius0, gap_tol, window)
         nodes, added = _merge(table, nodes, found)
         origin += ["symmetry"] * added
+        passes += [-1] * added
         completion_new += added
         if not added:
             break
@@ -326,6 +411,11 @@ def _search(
     point = np.asarray([r["class"] != "nodal_line" for r in records], bool)
     orbits, missing = _orbits(table, nodes, kept, point)
     offset_new = sum(1 for o, p in zip(origin, point, strict=True) if o == "offset" and p)
+    last_pass = max(passes, default=0) if not levels else len(levels) + 1
+    if levels and not levels[-1]["new"]:
+        last_new = 0
+    else:
+        last_new = sum(1 for n, p in zip(passes, point, strict=True) if n == last_pass and n > 0 and p)
     lines = _line_groups(table, nodes, ~point, radius0)
     timings["total_s"] = time.time() - started
     return _assemble(
@@ -347,6 +437,8 @@ def _search(
             seed_stats=seed_stats,
             offset_stats=offset_stats,
             offset_new=offset_new,
+            last_new=last_new,
+            levels=levels,
             completion_new=completion_new,
             operations=operations,
             kept=len(kept),
@@ -949,7 +1041,12 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         )
     if info["missing_images"]:
         reasons.append(f"{info['missing_images']} symmetry images hold no node")
-    if info["offset_new"]:
+    if info["last_new"] and info["levels"]:
+        finest = "x".join(map(str, info["levels"][-1]["mesh"]))
+        reasons.append(
+            f"the finest mesh ({finest}) still found {info['last_new']} new nodes: not converged in the mesh"
+        )
+    elif info["last_new"]:
         reasons.append(f"the offset mesh found {info['offset_new']} nodes the primary mesh missed")
     dropped = info["seed_stats"]["dropped_cone_like"] + (
         info["offset_stats"]["dropped_cone_like"] if info["offset_stats"] else 0
@@ -988,7 +1085,7 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "larger_surface_differs": np.asarray([r["larger_surface_differs"] for r in records], bool),
         "node_class": classes,
         "orbit": orbits,
-        "origin": np.asarray([["primary", "offset", "symmetry"].index(o) for o in info["origin"]], int),
+        "origin": np.asarray([ORIGINS.index(o) for o in info["origin"]], int),
         "velocity": np.asarray([r["velocity"] for r in records], float).reshape(-1, 3),
         "tilt": np.asarray([r["tilt"] for r in records], float).reshape(-1, 3),
         "type_ii_ratio": np.asarray([r["type_ii_ratio"] for r in records], float),
@@ -1041,13 +1138,15 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "seeds": info["seed_stats"],
         "offset_seeds": info["offset_stats"],
         "offset_new": int(info["offset_new"]),
+        "mesh_levels": info["levels"],
+        "mesh_converged": not info["last_new"],
         "symmetry_completion_new": int(info["completion_new"]),
         "operations": info["operations"],
         "operations_kept": int(info["kept"]),
         "missing_images": int(info["missing_images"]),
         "orbits": orbit_summary,
         "nodal_lines": info["lines"],
-        "origins": ["primary", "offset", "symmetry"],
+        "origins": list(ORIGINS),
         "avoided": _distinct_avoided(table, info["avoided"], info["feature"]),
         "timings": info["timings"],
         "chirality_convention": "outward Berry flux / 2pi of bands 1..N (A = i<u|du>); H = +k.sigma has +1",
