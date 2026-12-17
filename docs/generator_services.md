@@ -659,7 +659,7 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
 
 - N is `occupied_bands` when set. Else `weyl_fermi_range_eV` searches every pair whose two
   bands both come within that range of E_F on the scan mesh
-  (`queer.observables.nodes.pairs_near_fermi`), nearest E_F first and at most
+  (`queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at most
   `weyl_max_pairs` (default 8), and keeps the nodes inside the range. Nodes between two
   nearly degenerate bands below or above the gap are found this way without naming the
   pair. `occupation` lists the candidates with their smallest gap, `pairs` holds one

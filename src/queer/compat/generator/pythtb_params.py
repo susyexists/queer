@@ -375,7 +375,7 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "weyl_sym_tol_meV": {"kind": "number", "min_exclusive": 0, "max": 1000, "unit": "meV"},
             "weyl_offset_pass": {"kind": "boolean"},
             "weyl_mesh_refinements": {"kind": "integer", "min": 0, "max": 4},
-            "weyl_fermi_range_eV": {"kind": "number", "min_exclusive": 0, "max": 5, "unit": "eV"},
+            "weyl_fermi_range_eV": {"kind": "number", "min": 0, "max": 5, "unit": "eV"},
             "weyl_max_pairs": {"kind": "integer", "min": 1, "max": 64},
             "weyl_refine_factor": {"kind": "integer", "min": 2, "max": 8},
             "weyl_max_seeds": {"kind": "integer", "min": 1, "max": 100000},
