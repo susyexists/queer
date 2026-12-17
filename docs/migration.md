@@ -1,5 +1,20 @@
 # Migration notes
 
+## QUEER 1.8.2 Landau-Zener valleys and windows from the model
+
+`QUEER_LZ_HALL` keeps its settings; its automatic layout changes, so results change.
+
+- Each valley is resolved on a grid of its own after the zone scan, so a valley
+  narrower than a scan step is centred on itself and not on a grid point.
+- A valley's window grows along the field to where the population injected at a
+  crossing has decayed to 1e-2 at the strongest drive (the relaxation length
+  e E_max T1 / hbar), up to the zone's cap and short of the next valley on its lines.
+  The curvature crossed after tunnelling was cut at the valley's edge before.
+- Each valley records `relaxation_length_invA`, `window_tail_weight` (the weight left
+  outside the window) and `window_limit` (`relaxation`, `zone`, `next_valley` or
+  `valley`).
+- A valley set by hand (`lz_origin_frac`, `lz_window_invA`) is unchanged.
+
 ## QUEER 1.8.1 Weyl points of nearly degenerate band pairs
 
 `weyl_points` and `QUEER_WEYL` keep their settings; results gain fields.

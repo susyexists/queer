@@ -3,7 +3,8 @@
 Analytic layers pin what the step decides from the model alone: the valleys
 (Gamma for QWZ near its transition, one honeycomb valley for Haldane), the local
 critical field against Eq. 8 of a massive Dirac cone, the drive range, the spin
-multiplicity, and its refusals (a 3D model, no isolated set, a drive too strong
+multiplicity, a valley the zone grid misses, the window that follows the relaxation
+length, and its refusals (a 3D model, no isolated set, a drive too strong
 for separate local crossings, a spent time budget).
 """
 
@@ -15,11 +16,11 @@ import pytest
 from tight_binding_models import haldane, kane_mele, qwz
 from wannier90_files import Wannier90Job
 
-from queer.compat.generator.lz_hall import _options, window_cap
+from queer.compat.generator.lz_hall import TAIL_WEIGHT, _options, relax_windows, window_cap
 from queer.compat.generator.pythtb_params import translate_pythtb
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import capabilities, run
-from queer.finite_field.units import EV_PER_A_TO_V_PER_M
+from queer.finite_field.units import EV_PER_A_TO_V_PER_M, kappa
 
 FAST = {
     "step_type": "QUEER_LZ_HALL",
@@ -123,6 +124,77 @@ def test_a_valley_set_by_hand_reproduces_the_found_one(tmp_path):
     assert by_hand["lz_hall"]["b3_at_max_A_per_m"] == pytest.approx(
         found["lz_hall"]["b3_at_max_A_per_m"], rel=1e-9
     )
+
+
+def off_grid(mass, k0):
+    """``layer`` with its cone moved to ``k0`` (fractional), between the scan's points."""
+    model = layer(mass)
+    phase = np.exp(-2j * np.pi * (np.asarray(model.translations, dtype=float) @ np.asarray(k0)))
+    model.hopping_matrices = np.asarray(model.hopping_matrices) * phase[:, None, None]
+    return model
+
+
+def test_a_valley_between_grid_points_is_centred_on_itself(tmp_path):
+    k0 = [0.4 / 32, 0.3 / 32, 0.0]
+    code, document = run_step(tmp_path, off_grid(-1.95, k0))
+    assert code == EXIT_OK
+    (valley,) = json.loads((tmp_path / "Out" / "lz_hall.json").read_text())["valleys"]
+    # A cone narrower than a grid step is still found where it is, not at a grid point.
+    assert np.allclose(valley["origin_frac"], k0, atol=0.02 / 32)
+    # Its lines then reach equally far to both sides of the origin.
+    below, above = valley["t_max_invA"]
+    assert abs(above - below) < 0.05 * max(above, below)
+
+
+def test_the_window_follows_the_relaxation_length(tmp_path):
+    k0 = [0.4 / 32, 0.3 / 32, 0.0]
+    found = run_step(tmp_path / "auto", off_grid(-1.95, k0), relaxation_T1_ps=2e-3)[1]["lz_hall"]
+    (valley,) = json.loads((tmp_path / "auto" / "Out" / "lz_hall.json").read_text())["valleys"]
+    length = float(kappa(found["field_max_V_m"], 2e-15))
+    assert valley["window_limit"] == "relaxation"
+    assert valley["relaxation_length_invA"] == pytest.approx(length, rel=1e-12)
+    assert valley["window_tail_weight"] == pytest.approx(TAIL_WEIGHT, rel=1e-9)
+    assert valley["window_invA"] == pytest.approx(valley["extent_invA"] + math.log(100) * length, rel=1e-9)
+    # The widest window the zone holds changes the response by about the weight left out.
+    cap = window_cap(2 * np.pi * np.linalg.inv(np.diag([1.0, 1.0, 10.0])).T, (0, 1))
+    widest = run_step(
+        tmp_path / "wide",
+        off_grid(-1.95, k0),
+        relaxation_T1_ps=2e-3,
+        lz_origin_frac=valley["origin_frac"],
+        lz_window_invA=cap,
+        hall_field_max_V_m=found["field_max_V_m"],
+    )[1]["lz_hall"]
+    assert found["b1_at_max_A_per_m"] == pytest.approx(widest["b1_at_max_A_per_m"], rel=TAIL_WEIGHT)
+    # A slow relaxation carries the population across the zone: the window stops at the cap.
+    slow = run_step(tmp_path / "slow", off_grid(-1.95, k0))[1]["lz_hall"]
+    (valley,) = json.loads((tmp_path / "slow" / "Out" / "lz_hall.json").read_text())["valleys"]
+    assert slow["applicable"] and valley["window_limit"] == "zone"
+    assert valley["window_invA"] == pytest.approx(cap) and valley["window_tail_weight"] > TAIL_WEIGHT
+
+
+def test_a_window_stops_before_the_next_valley_on_its_lines():
+    reciprocal = 2 * np.pi * np.eye(3)
+    e, t = np.array([1.0, 0, 0]), np.array([0, 1.0, 0])
+
+    def valley(x, y):
+        return {"origin_frac": np.array([x, y, 0.0]), "extent_invA": 0.05, "window_invA": 0.1}
+
+    cap = window_cap(reciprocal, (0, 1))
+    # Along the field: each window ends at the other valley's edge.
+    ahead = relax_windows([valley(0, 0), valley(0.25, 0)], reciprocal, (0, 1), e, t, 10.0, cap)
+    assert [v["window_limit"] for v in ahead] == ["next_valley"] * 2
+    assert ahead[0]["window_invA"] == pytest.approx(0.25 * 2 * np.pi - 0.05)
+    # Beside it: their lines never meet, so the relaxation length alone decides.
+    beside = relax_windows([valley(0, 0), valley(0, 0.25)], reciprocal, (0, 1), e, t, 0.1, cap)
+    assert [v["window_limit"] for v in beside] == ["relaxation"] * 2
+    assert beside[0]["window_invA"] == pytest.approx(0.05 + math.log(100) * 0.1)
+    # No relaxation at all: the cap, with all the weight still outside.
+    (free,) = relax_windows([valley(0, 0)], reciprocal, (0, 1), e, t, math.inf, cap)
+    assert free["window_invA"] == pytest.approx(cap) and free["window_tail_weight"] == 1.0
+    # A window never shrinks below the valley's own.
+    (short,) = relax_windows([valley(0, 0)], reciprocal, (0, 1), e, t, 1e-6, cap)
+    assert short["window_invA"] == pytest.approx(0.1)
 
 
 def test_a_three_dimensional_model_is_refused(tmp_path):

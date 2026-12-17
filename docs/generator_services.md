@@ -629,6 +629,10 @@ python -m queer generator run --step QUEER_LZ_HALL --params queer_params.json
   periodic components, each centred at its centroid with a window 1.5 times its
   extent. Windows merge when they overlap and may not hold a point with its periodic
   image; an active region over a quarter of the zone is no local crossing.
+- Each valley is then resolved on a grid of its own, and its window grows along the
+  field to where the injected population has decayed to 1e-2 at the strongest drive
+  (e E_max T1 / hbar), up to the zone's cap and short of the next valley on its
+  lines; `window_tail_weight` and `window_limit` say what was left out and why.
 - The drive range is `hall_field_max_V_m`, else twice the smallest E_c or the largest
   range below it at which the valleys stay separate and local.
 - Each valley's response (`hall_preset`, `relaxation_T1_ps`, `relaxation_T2_ps` with

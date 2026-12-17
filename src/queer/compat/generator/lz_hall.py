@@ -23,7 +23,12 @@ is specific to a material:
   layout then runs to HHH's p_cut within its window); each connected active region of the periodic grid is a valley, with
   its plane origin at the region's centroid (Gamma for a ring of minima around
   it, K and K' for a gapped honeycomb lattice) and its crossing window 1.5 times
-  its extent plus three grid steps. Overlapping windows merge. No window may
+  its extent plus three grid steps. Overlapping windows merge. Each valley is
+  then resolved on a grid of its own (the zone grid may be coarser than the
+  valley), and its window grows along the field until the population injected
+  at a crossing has decayed to 1e-2 at the strongest drive (the relaxation
+  length e E_max T1 / hbar), short of the next valley on its lines; the weight
+  left outside is in ``window_tail_weight``. No window may
   hold a point together with its periodic image (2 sqrt 2 W below the shortest
   reciprocal vector), and the active regions may not pass a quarter of the
   zone: a drive asked for beyond that is no local avoided crossing,
@@ -56,7 +61,7 @@ from ...execution import ExecutionOptions, execution_session
 from ...finite_field import NativePlaneModel
 from ...finite_field.api import PreparedHallResponse
 from ...finite_field.native import FieldPlane
-from ...finite_field.units import critical_field
+from ...finite_field.units import critical_field, kappa
 from .occupation import refine_minimum
 from .plots import new_figure, save_figure
 from .results import (
@@ -82,6 +87,14 @@ LOCAL_SHARE = 0.25
 ACTIVE_WEIGHT = 1e-6
 # Local minima of E_c refined, lowest first.
 MINIMA_REFINED = 8
+# A valley is re-scanned on its own grid of this many points per axis until its
+# active region spans at least RESOLVED_STEPS of that grid's steps from its centre:
+# the zone grid alone can put a valley smaller than its cell a whole step off.
+LOCAL_POINTS = 33
+RESOLVED_STEPS = 6
+LOCAL_ROUNDS = 16
+# A window ends where the population injected at a crossing has decayed to this.
+TAIL_WEIGHT = 1e-2
 CACHE_DIR = ".lz_hall_cache"
 LINE_SAMPLES = 401
 NOT_LOCAL = "lz_hall_not_local"
@@ -232,6 +245,20 @@ def run_lz_hall(context: WannierStepContext) -> None:
 
     cut = min(float(named_preset(PRESETS[preset]).quadrature.p_cut), math.log(1.0 / ACTIVE_WEIGHT))
     field_max, field_source, valleys = choose_valleys(context, scan, reciprocal, cut)
+    if params.get("lz_origin_frac") is None:
+        valleys = centre_valleys(
+            context, native, valleys, scan, cut * field_max, reciprocal, direction, transverse
+        )
+        t1 = float(params.driver_value("relaxation_T1_ps", 2.0)) * 1e-12
+        valleys = relax_windows(
+            valleys,
+            reciprocal,
+            context.periodic,
+            direction,
+            transverse,
+            float(kappa(field_max, t1)),
+            window_cap(reciprocal, context.periodic),
+        )
     record_scan(context, scan, cut * field_max)
     options = _options(params, preset, field_max)
     block.update(
@@ -277,6 +304,9 @@ def run_lz_hall(context: WannierStepContext) -> None:
                 "origin_cart": [float(x) for x in valley["origin_frac"] @ reciprocal],
                 "window_invA": float(valley["window_invA"]),
                 "extent_invA": float(valley["extent_invA"]),
+                "relaxation_length_invA": valley.get("relaxation_length_invA"),
+                "window_tail_weight": valley.get("window_tail_weight"),
+                "window_limit": valley.get("window_limit"),
                 "minima": valley.get("minima", []),
                 "n_lines": len(response.lines),
                 "t_max_invA": [float(x) for x in np.ravel(response.layout.t_max)],
@@ -365,15 +395,8 @@ def _options(params, preset: str, field_max: float) -> dict[str, Any]:
 # ------------------------------------------------------------------ valleys
 
 
-def scan_critical_field(context, native, reciprocal, direction, transverse) -> dict[str, Any]:
-    """E_c(k) of the pair on the zone grid, and its refined smallest value."""
-    n = int(context.params.driver_value("lz_scan_mesh", 96))
-    a, b = context.periodic
-    grid = np.arange(n) / n
-    fractional = np.zeros((n * n, 3))
-    fractional[:, a] = np.repeat(grid, n)
-    fractional[:, b] = np.tile(grid, n)
-    s, t = plane_coordinates(fractional, reciprocal, direction, transverse)
+def _pair_geometry(context, native, s, t):
+    """eps_g and g^cv_ss at plane points, on the step's workers."""
     options = context.parallel("Landau-Zener valley scan", 24, len(s))
     chunks = np.array_split(np.arange(len(s)), max(1, min(len(s), 4 * options.workers)))
     if options.workers > 1:
@@ -384,8 +407,19 @@ def scan_critical_field(context, native, reciprocal, direction, transverse) -> d
             parts = list(session.parallel()(delayed(_scan_chunk)(view, s[c], t[c]) for c in chunks))
     else:
         parts = [_scan_chunk(native, s[c], t[c]) for c in chunks]
-    gap = np.concatenate([p[0] for p in parts])
-    metric = np.concatenate([p[1] for p in parts])
+    return np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
+
+
+def scan_critical_field(context, native, reciprocal, direction, transverse) -> dict[str, Any]:
+    """E_c(k) of the pair on the zone grid, and its refined smallest value."""
+    n = int(context.params.driver_value("lz_scan_mesh", 96))
+    a, b = context.periodic
+    grid = np.arange(n) / n
+    fractional = np.zeros((n * n, 3))
+    fractional[:, a] = np.repeat(grid, n)
+    fractional[:, b] = np.tile(grid, n)
+    s, t = plane_coordinates(fractional, reciprocal, direction, transverse)
+    gap, metric = _pair_geometry(context, native, s, t)
     field = local_critical_field(gap, metric)
     step = float(np.max(np.linalg.norm(reciprocal[[a, b]], axis=1))) / n
 
@@ -473,6 +507,127 @@ def valleys_at(scan, reciprocal, threshold: float, cap: float) -> tuple[list[dic
             "holds without periodic images"
         )
     return valleys, None
+
+
+def centre_valley(context, native, valley, scan, threshold, reciprocal, direction, transverse, cap):
+    """The valley from a grid of its own: centre, extent and window of the region
+    where E_c(k) < ``threshold``, resolved to ``RESOLVED_STEPS`` local steps.
+
+    The line layout clusters its lines about the valley's origin and its edges,
+    so an origin off the region's centre costs accuracy. The local grid grows
+    while the region touches its border, moves to the lowest point while it
+    holds none, and shrinks onto the region until that is resolved.
+    """
+    origin = np.asarray(valley["origin_frac"], dtype=float) @ reciprocal
+    centre = np.array([origin @ direction, origin @ transverse])
+    seeds = []
+    for minimum in scan["minima"]:
+        if minimum["Ec_V_m"] < threshold and any(
+            minimum["grid_index"] == m.get("grid_index") for m in valley.get("minima", [])
+        ):
+            offset = minimum["k"] - np.asarray(valley["origin_frac"], dtype=float)
+            cart = (np.asarray(valley["origin_frac"], dtype=float) + offset - np.round(offset)) @ reciprocal
+            seeds.append((minimum["Ec_V_m"], np.array([cart @ direction, cart @ transverse])))
+    if seeds:
+        centre = min(seeds, key=lambda seed: seed[0])[1]
+    half = float(valley["extent_invA"]) + float(scan["step_invA"])
+    axis = np.linspace(-1.0, 1.0, LOCAL_POINTS)
+    grid_s, grid_t = (g.ravel() for g in np.meshgrid(axis, axis, indexing="ij"))
+    border = (np.abs(grid_s) == 1.0) | (np.abs(grid_t) == 1.0)
+    found = None
+    for _ in range(LOCAL_ROUNDS):
+        s, t = centre[0] + half * grid_s, centre[1] + half * grid_t
+        gap, metric = _pair_geometry(context, native, s, t)
+        field = local_critical_field(gap, metric)
+        active = field < threshold
+        local_step = 2.0 * half / (LOCAL_POINTS - 1)
+        if not active.any():
+            lowest = int(np.argmin(field))
+            if not np.isfinite(field[lowest]):
+                break
+            centre = np.array([s[lowest], t[lowest]])
+            half /= 4.0
+            continue
+        if (active & border).any() and half < cap:
+            half *= 2.0
+            continue
+        low = np.array([s[active].min(), t[active].min()])
+        high = np.array([s[active].max(), t[active].max()])
+        middle = 0.5 * (low + high)
+        radius = float(np.max(np.hypot(s[active] - middle[0], t[active] - middle[1])))
+        found = (middle, radius, local_step, np.stack([s[active], t[active]], axis=1))
+        if radius >= RESOLVED_STEPS * local_step and np.max(np.abs(middle - centre)) <= local_step:
+            break
+        centre, half = middle, max(1.5 * radius, 2.0 * local_step)
+    if found is None:
+        return valley
+    middle, radius, local_step, points = found
+    to_fractional = np.linalg.inv(reciprocal)
+    centre_frac = (middle[0] * direction + middle[1] * transverse) @ to_fractional
+    cart = points[:, :1] * direction + points[:, 1:] * transverse
+    return {
+        **valley,
+        "origin_frac": np.mod(centre_frac + 0.5, 1.0) - 0.5,
+        "extent_invA": radius,
+        "window_invA": WINDOW_FACTOR * radius + WINDOW_STEPS * local_step,
+        "points": cart @ to_fractional,
+        "step_invA": local_step,
+    }
+
+
+def centre_valleys(context, native, valleys, scan, threshold, reciprocal, direction, transverse):
+    """Every valley from its own grid; those whose windows then overlap are one."""
+    cap = window_cap(reciprocal, context.periodic)
+    centred = [
+        centre_valley(context, native, valley, scan, threshold, reciprocal, direction, transverse, cap)
+        for valley in valleys
+    ]
+    step = max(float(valley.get("step_invA", scan["step_invA"])) for valley in centred)
+    return merge_overlapping(centred, reciprocal, step)
+
+
+def relax_windows(valleys, reciprocal, periodic, direction, transverse, length: float, cap: float):
+    """Each valley's window grown along the field to where the injected population,
+    decaying over ``length`` = e E_max T1 / hbar, is down to ``TAIL_WEIGHT``.
+
+    The Berry curvature the carriers cross after tunnelling is part of Eqs. 10-11,
+    so a window that ends at the valley's edge cuts the integral short at a strong
+    drive. A window stops at ``cap`` and before the next valley on its own lines;
+    the weight left outside is recorded.
+    """
+    reach = math.log(1.0 / TAIL_WEIGHT) * length
+    centres = [np.asarray(v["origin_frac"], dtype=float) for v in valleys]
+    images = [np.array([i, j]) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+    relaxed = []
+    for i, valley in enumerate(valleys):
+        extent, floor = float(valley["extent_invA"]), float(valley["window_invA"])
+        window, limit = extent + reach, "relaxation"
+        if not window <= cap:
+            window, limit = cap, "zone"
+        for j, other in enumerate(valleys):
+            for image in images:
+                if i == j and not image.any():
+                    continue
+                shift = np.zeros(3)
+                shift[list(periodic)] = image
+                apart = (centres[j] + shift - centres[i]) @ reciprocal
+                if abs(apart @ transverse) < extent + float(other["extent_invA"]):
+                    room = abs(apart @ direction) - float(other["extent_invA"])
+                    if room < window:
+                        window, limit = room, "next_valley"
+        if window <= floor:
+            window, limit = floor, "valley" if limit == "relaxation" else limit
+        tail = math.exp(-(window - extent) / length) if math.isfinite(length) and length > 0 else 1.0
+        relaxed.append(
+            {
+                **valley,
+                "window_invA": window,
+                "relaxation_length_invA": length if math.isfinite(length) else None,
+                "window_tail_weight": tail,
+                "window_limit": limit,
+            }
+        )
+    return relaxed
 
 
 def choose_valleys(context, scan, reciprocal, cut: float) -> tuple[float, str, list[dict[str, Any]]]:
