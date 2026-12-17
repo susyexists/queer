@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 from weyl_models import PAULI, double_weyl, embedded, four_node, gapped, nodal_ring, two_node
 
+from queer.observables import nodes as nodes_module
 from queer.observables.geometry import chirality as quadrature_chirality
-from queer.observables.nodes import CLASSES, weyl_points
+from queer.observables.nodes import CLASSES, SOURCES, weyl_points
 from queer.physics import nodes as kernels
 
 SPACING = 0.6  # Angstrom^-1 on the unit cubic lattice: an 11^3 mesh
@@ -122,7 +123,10 @@ def test_energy_window_keeps_the_nodes_inside_it():
     np.testing.assert_allclose(result["energy"], -0.25, atol=1e-8)
     assert len(result["energy"]) == 2
     assert result.metadata["net_chirality"] == -2
-    assert result.metadata["status"] == "incomplete"
+    # The charges of a window need not cancel: only the whole zone owes a zero sum.
+    assert result.metadata["net_chirality_scope"] == "energy_window"
+    assert result.metadata["status"] == "complete"
+    assert not any("Nielsen" in reason for reason in result.metadata["reasons"])
 
 
 def test_flux_chirality_matches_the_sphere_quadrature():
@@ -136,6 +140,105 @@ def test_flux_chirality_matches_the_sphere_quadrature():
 def test_deadline_in_the_past_stops_the_search():
     with pytest.raises(TimeoutError, match="time budget"):
         search(two_node(), deadline=time.time() - 1)
+
+
+def test_a_budget_spent_after_the_refinement_keeps_the_nodes(monkeypatch):
+    saved = []
+
+    def checkpoint(state):
+        saved.append(state)
+        # The budget ends once the touching points are known.
+        monkeypatch.setattr(nodes_module, "_expired", lambda deadline: True)
+
+    result = search(two_node(), deadline=time.time() + 3600, checkpoint=checkpoint)
+    assert saved[0]["stage"] == "refinement" and len(saved[0]["kpoints"]) == 2
+    np.testing.assert_allclose(np.sort(saved[0]["kpoints"][:, 2]), [-0.25, 0.25], atol=1e-8)
+    nodes = by_position(result)
+    np.testing.assert_allclose(nodes["kpoints"], [[0, 0, -0.25], [0, 0, 0.25]], atol=1e-8)
+    # Without a flux the full-rank crossings take their charge from the local model.
+    assert nodes["chirality"].tolist() == [1, -1]
+    assert [SOURCES[i] for i in nodes["chirality_source"]] == ["local_model"] * 2
+    assert not nodes["chirality_resolved"].any()
+    assert result.metadata["status"] == "incomplete"
+    assert result.metadata["skipped_stages"] == ["the offset pass", "the symmetry completion"]
+    assert any("flux of 2 nodes" in reason for reason in result.metadata["reasons"])
+
+
+def test_a_flat_cone_gets_its_flux_on_a_surface_in_its_own_metric():
+    # In-plane velocity 2e-3 of the one along z: on a plain cube the cone's gap is under the old floor.
+    result = search(two_node(in_plane=2e-3))
+    nodes = by_position(result)
+    np.testing.assert_allclose(nodes["kpoints"], [[0, 0, -0.25], [0, 0, 0.25]], atol=1e-7)
+    assert nodes["chirality"].tolist() == [1, -1]
+    assert [SOURCES[i] for i in nodes["chirality_source"]] == ["flux"] * 2
+    assert nodes["chirality_det"].tolist() == [1, -1]
+
+
+def test_surface_shape_equalises_the_cone_gap():
+    rng = np.random.default_rng(5)
+    jacobian = rng.normal(size=(3, 3)) @ np.diag([1.0, 0.05, 0.002])
+    _, singular, right = np.linalg.svd(jacobian)
+    shape = nodes_module._surface_shape(singular, right, True)
+    np.testing.assert_allclose(shape, shape.T, atol=1e-14)
+    assert np.all(np.linalg.eigvalsh(shape) > 0)
+    vertices, _ = kernels.cube_surface(6)
+    size = np.linalg.norm(vertices @ shape.T @ jacobian.T, axis=1) / np.linalg.norm(vertices, axis=1)
+    np.testing.assert_allclose(size, singular[-1], rtol=1e-10)
+    np.testing.assert_array_equal(nodes_module._surface_shape(singular, right, False), np.eye(3))
+
+
+def test_symmetry_is_judged_against_the_pair_splitting():
+    # A meV-scale pair with a 2 meV term that reverses under x -> -x: inside the 10 meV
+    # tolerance, far outside a tenth of the splitting.
+    result = search(two_node(scale=2e-3, broken=0.5))
+    meta = result.metadata
+    assert meta["sym_tol_used_eV"] == pytest.approx(0.1 * meta["pair_gap_median_eV"])
+    assert meta["sym_tol_used_eV"] < meta["sym_tol_eV"]
+    kept = [op for op in meta["operations"] if op["deviation_eV"] <= meta["sym_tol_used_eV"]]
+    passed_before = [op for op in meta["operations"] if op["deviation_eV"] <= meta["sym_tol_eV"]]
+    assert meta["operations_kept"] == len(kept) < len(passed_before)
+    # sin(kx) survives only the operations that leave x alone.
+    assert all(np.allclose(np.asarray(op["rotation"])[0], [1, 0, 0]) for op in kept)
+    assert meta["missing_images"] == 0
+    assert sorted(result["chirality"].tolist()) == [-1, 1]
+
+
+def test_an_eV_scale_pair_keeps_the_stated_tolerance():
+    meta = search(two_node()).metadata
+    assert meta["sym_tol_used_eV"] == meta["sym_tol_eV"]
+
+
+def test_avoided_minima_are_reported_once_each():
+    meta = search(gapped()).metadata
+    points = np.asarray([item["kpoint"] for item in meta["avoided"]], float)
+    assert len(points)
+    distance = kernels.periodic_distance(points, points, 2 * np.pi * np.eye(3))
+    np.fill_diagonal(distance, np.inf)
+    assert distance.min(initial=np.inf) > 0.01
+
+
+def test_compass_search_moves_every_start_to_its_own_minimum():
+    table = nodes_module._Table(gapped(), None)
+    starts = np.array([[0.03, -0.02, 0.04], [0.47, 0.52, 0.46]])
+    found = nodes_module._compass(table, starts, 0, 0.05)
+    before = table.scan(starts, 0)[0]
+    after = table.scan(found, 0)[0]
+    assert np.all(after < before)
+    np.testing.assert_allclose(found[0], 0, atol=1e-6)
+
+
+def test_small_batches_split_over_the_workers_of_one_pool(monkeypatch):
+    from queer.execution import ExecutionOptions
+
+    # Every batch counts as heavy: the search runs through the pool it opens once.
+    monkeypatch.setattr(nodes_module, "INLINE_WORK", 0.0)
+    result = search(two_node(), execution=ExecutionOptions(workers=2))
+    nodes = by_position(result)
+    np.testing.assert_allclose(nodes["kpoints"], [[0, 0, -0.25], [0, 0, 0.25]], atol=1e-8)
+    assert nodes["chirality"].tolist() == [1, -1]
+    assert result.metadata["status"] == "complete"
+    table = nodes_module._Table(two_node(), ExecutionOptions(workers=2))
+    assert len(table._chunks(np.zeros((5, 3)), 3)) == 2
 
 
 def test_invalid_band_count_is_refused():

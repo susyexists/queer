@@ -42,23 +42,29 @@ class Terms:
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
 
 
-def two_node(k0=np.pi / 2, tilt=0.0):
-    """d = (sin kx, sin ky, cos kz - cos k0 + 2 - cos kx - cos ky) + tilt cos kz 1.
+def two_node(k0=np.pi / 2, tilt=0.0, in_plane=1.0, scale=1.0, broken=0.0):
+    """d = (v sin kx, v sin ky, cos kz - cos k0 + 2 - cos kx - cos ky) + tilt cos kz 1.
 
     Nodes at (0, 0, +-k0/2pi) with chirality -1 at +k0 and +1 at -k0
-    (J = diag(1, 1, -+sin k0)); the cone along z has velocity sin k0, so the
-    node is type II when |tilt sin k0| > sin k0, i.e. |tilt| > 1.
+    (J = diag(v, v, -+sin k0), v = ``in_plane``); the cone along z has velocity
+    sin k0, so the node is type II when |tilt sin k0| > sin k0, i.e. |tilt| > 1.
+    ``scale`` multiplies the whole model; ``broken`` adds sin(kx) 1, which no
+    operation that reverses x leaves alone.
     """
     t = Terms()
     x, y, z = PAULI
     t.const((2 - np.cos(k0)) * z)
-    t.sin(X, x)
-    t.sin(Y, y)
+    t.sin(X, in_plane * x)
+    t.sin(Y, in_plane * y)
     t.cos(X, -z)
     t.cos(Y, -z)
     t.cos(Z, z)
     if tilt:
         t.cos(Z, tilt * IDENTITY)
+    if broken:
+        t.sin(X, broken * IDENTITY)
+    if scale != 1.0:
+        t.table = {key: scale * value for key, value in t.table.items()}
     return t.model()
 
 

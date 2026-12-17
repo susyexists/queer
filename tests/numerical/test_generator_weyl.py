@@ -79,6 +79,11 @@ def test_two_nodes_of_opposite_chirality_are_found_and_written(tmp_path):
     assert [n["chirality_det_J"] for n in nodes] == [1, -1]
     assert {n["class"] for n in nodes} == {"weyl"} and {n["type"] for n in nodes} == {"I"}
     np.testing.assert_allclose(data["reciprocal_vectors_invA"], 2 * np.pi * np.eye(3), atol=1e-12)
+    assert [n["chirality_source"] for n in nodes] == ["flux", "flux"]
+    assert block["net_chirality_scope"] == "zone" and block["chirality_from_local_model"] == 0
+    assert block["skipped_stages"] == [] and block["sym_tol_used_eV"] == pytest.approx(0.01)
+    # The checkpoint of the touching points gives way to the finished list.
+    assert not (tmp_path / "Out" / "weyl_nodes_checkpoint.json").exists()
     paths = {entry["path"] for entry in document["outputs"]}
     assert "Out/weyl_nodes.json" in paths
 

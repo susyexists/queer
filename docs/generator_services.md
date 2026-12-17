@@ -661,18 +661,28 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   minima also seed a `weyl_refine_factor` finer sub-mesh, and two-band Gauss-Newton
   steps converge them to `weyl_gap_tol_meV`. With `weyl_offset_pass`, the half-step
   shifted mesh repeats the scan.
-- Lattice operations the spectrum keeps within `weyl_sym_tol_meV` seed the images of
-  every node and group the nodes into orbits (`weyl_symmetry`). Each image's chirality
-  is computed, never inferred.
-- Chirality is the FHS Berry flux of bands 1..N through a cube of half edge at most
-  `weyl_chirality_radius_invA`, cross-checked against sign det J. Nodes are classed
+- Lattice operations the spectrum keeps within `weyl_sym_tol_meV`, and within a tenth of
+  the pair's median splitting (`pair_gap_median_eV`; the tolerance used is
+  `sym_tol_used_eV`), seed the images of every node and group the nodes into orbits
+  (`weyl_symmetry`). Each image's chirality is computed, never inferred.
+- Chirality is the FHS Berry flux of bands 1..N through a cube in the node's own metric
+  (every face sees the same cone gap; half extent at most `weyl_chirality_radius_invA`),
+  cross-checked against sign det J. The surface halves until its half-size copy carries
+  the same integer. Where no flux is had, a full-rank crossing of two isolated bands
+  takes sign det J and says so (`chirality_source: local_model`). Nodes are classed
   `weyl`, `higher_order`, `zero_charge`, `nodal_line` or `unresolved`; type II when the
   tilt tips the cone.
 - `status` is `complete` only when the chiralities sum to zero, every orbit is closed,
-  the offset mesh adds nothing, no cone-like seed was dropped (`weyl_max_seeds`) and
-  every chirality resolved; `exhaustive` is always false.
-- `weyl_energy_window_eV` (relative to E_F) keeps only the nodes inside it, and
-  `time_budget_s` stops the step with `queer_time_budget`.
+  the offset mesh adds nothing, no cone-like seed was dropped (`weyl_max_seeds`), every
+  chirality comes from a flux and no stage was skipped; `exhaustive` is always false.
+- `weyl_energy_window_eV` (relative to E_F) keeps only the nodes inside it. The zero sum
+  holds over the whole zone, so a window search is not asked for it
+  (`net_chirality_scope`).
+- `time_budget_s` stops the step with `queer_time_budget` only while no touching point is
+  known. After that the remaining stages are skipped (`skipped_stages`), nodes nearest
+  E_F or the window's centre get their flux first, and the step ends `incomplete` with
+  its nodes. `Out/weyl_nodes_checkpoint.json` holds the touching points from the end of
+  the refinement until `Out/weyl_nodes.json` replaces it.
 - Against other codes: Z2Pack's sphere Chern numbers carry the same sign. WannierTools
   2.7.2's `WeylChirality` reports the opposite sign (an exact two-node model shows it), and
   WannierTools reads no `wsvec`, so compare its nodes with this step at `ws_correction: off`.
