@@ -4,11 +4,11 @@ import time
 
 import numpy as np
 import pytest
-from weyl_models import PAULI, double_weyl, embedded, four_node, gapped, nodal_ring, two_node
+from weyl_models import PAULI, double_weyl, embedded, four_node, gapped, nodal_ring, stacked, two_node
 
 from queer.observables import nodes as nodes_module
 from queer.observables.geometry import chirality as quadrature_chirality
-from queer.observables.nodes import CLASSES, SOURCES, weyl_points
+from queer.observables.nodes import CLASSES, ORIGINS, SOURCES, pairs_near_fermi, weyl_points
 from queer.physics import nodes as kernels
 
 SPACING = 0.6  # Angstrom^-1 on the unit cubic lattice: an 11^3 mesh
@@ -116,6 +116,36 @@ def test_a_dropped_seed_reports_an_incomplete_search():
     result = search(four_node(), max_seeds=1, offset_pass=False)
     assert result.metadata["status"] == "incomplete"
     assert any("max_seeds" in reason for reason in result.metadata["reasons"])
+
+
+def test_a_finer_mesh_settles_what_the_offset_pass_found():
+    # On a 4^3 mesh the half-step pass finds nodes the primary one missed; the 8^3 mesh adds none.
+    result = search(four_node(), mesh_spacing=1.6)
+    meta = result.metadata
+    assert meta["offset_new"] == 2 and len(result["energy"]) == 4
+    assert [(level["mesh"], level["new"]) for level in meta["mesh_levels"]] == [([8, 8, 8], 0)]
+    assert meta["mesh_converged"] is True and meta["status"] == "complete"
+    assert {ORIGINS[i] for i in result["origin"]} == {"primary", "offset"}
+
+
+def test_without_refinement_an_offset_find_leaves_the_search_incomplete():
+    result = search(four_node(), mesh_spacing=1.6, mesh_refinements=0)
+    assert result.metadata["mesh_levels"] == [] and result.metadata["mesh_converged"] is False
+    assert any("offset mesh found 2" in reason for reason in result.metadata["reasons"])
+    with pytest.raises(ValueError, match="mesh_refinements"):
+        search(four_node(), mesh_refinements=-1)
+
+
+def test_pairs_near_the_fermi_energy_are_those_whose_bands_both_reach_the_range():
+    # Two copies of a small two-node model at -0.3 and +0.3 eV: twin pairs 1/2 and 3/4, a gap between.
+    model = stacked(two_node(scale=0.03), (-0.3, 0.3))
+    assert pairs_near_fermi(model, fermi_range=0.1, mesh_spacing=SPACING)["pairs"] == []
+    found = pairs_near_fermi(model, fermi_range=0.35, mesh_spacing=SPACING)
+    assert [pair["occupied_bands"] for pair in found["pairs"]] == [2, 1, 3]
+    gaps = {pair["occupied_bands"]: pair["min_gap_eV"] for pair in found["pairs"]}
+    assert gaps[2] > 0.25 and gaps[1] < 0.02 and gaps[3] < 0.02
+    with pytest.raises(ValueError, match="fermi_range"):
+        pairs_near_fermi(model, fermi_range=0.0)
 
 
 def test_energy_window_keeps_the_nodes_inside_it():
