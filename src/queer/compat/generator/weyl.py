@@ -6,7 +6,7 @@ pair (N, N+1):
 
 - **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` searches
   every pair whose two bands both come within that range of E_F
-  (:func:`~queer.observables.nodes.pairs_near_fermi`), nearest E_F first and at
+  (:func:`~queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at
   most ``weyl_max_pairs``, keeping the nodes inside the range. Else N is the
   charge-neutral filling the DFT run's NELECT implies, verified against the
   staged ``.eig`` (:meth:`~WannierStepContext.electron_count`). Without any of
@@ -93,7 +93,7 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
     """The band counts N to search and how they were chosen.
 
     ``occupied_bands`` names one pair. Else ``weyl_fermi_range_eV`` takes every
-    pair that can touch within that range of E_F, nearest E_F first and at most
+    pair that can touch within that range of E_F, the pair the Fermi level cuts first and at most
     ``weyl_max_pairs``. Else the pair of the verified electron count.
     """
     params = context.params
@@ -111,6 +111,7 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
         info = {
             "source": "fermi_range",
             "fermi_range_eV": found["fermi_range_eV"],
+            "filling_at_fermi": found["filling_at_fermi"],
             "candidates": found["pairs"],
             "searched": candidates[:limit],
             "not_searched": candidates[limit:],

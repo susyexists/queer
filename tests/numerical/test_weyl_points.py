@@ -136,11 +136,20 @@ def test_without_refinement_an_offset_find_leaves_the_search_incomplete():
         search(four_node(), mesh_refinements=-1)
 
 
+def test_refinement_stops_when_a_finer_mesh_finds_no_fewer_new_points():
+    # A line is sampled at more points by every finer mesh: one level shows it, the rest are not run.
+    result = search(nodal_ring(), mesh_spacing=1.6, mesh_refinements=3)
+    assert [level["mesh"] for level in result.metadata["mesh_levels"]] == [[8, 8, 8]]
+    assert set(classes(result)) == {"nodal_line"}
+
+
 def test_pairs_near_the_fermi_energy_are_those_whose_bands_both_reach_the_range():
     # Two copies of a small two-node model at -0.3 and +0.3 eV: twin pairs 1/2 and 3/4, a gap between.
     model = stacked(two_node(scale=0.03), (-0.3, 0.3))
     assert pairs_near_fermi(model, fermi_range=0.1, mesh_spacing=SPACING)["pairs"] == []
     found = pairs_near_fermi(model, fermi_range=0.35, mesh_spacing=SPACING)
+    # The pair the Fermi level cuts first, then its neighbours.
+    assert found["filling_at_fermi"] == 2.0
     assert [pair["occupied_bands"] for pair in found["pairs"]] == [2, 1, 3]
     gaps = {pair["occupied_bands"]: pair["min_gap_eV"] for pair in found["pairs"]}
     assert gaps[2] > 0.25 and gaps[1] < 0.02 and gaps[3] < 0.02

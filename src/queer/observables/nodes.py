@@ -248,7 +248,9 @@ def pairs_near_fermi(
     A node at energy E holds both bands of its pair at E, so a pair is kept when
     band N reaches up to E_F - range and band N+1 down to E_F + range somewhere
     on the scan mesh. ``pairs`` lists each kept N with the smallest gap of its
-    pair on the mesh and the energy there, nearest E_F first.
+    pair on the mesh and the energy there. The order is by the distance of N from
+    ``filling_at_fermi``, the mean number of bands below E_F on the mesh: the pair
+    the Fermi level cuts comes first.
     """
     if not math.isfinite(float(fermi_range)) or float(fermi_range) <= 0:
         raise ValueError("fermi_range must be positive")
@@ -259,6 +261,7 @@ def pairs_near_fermi(
     with execution_session(table.options):
         bands = table.scan(kmesh(divisions), 0, window=table.nbnd)[2] - table.fermi
     top, bottom = bands.max(axis=0), bands.min(axis=0)
+    filling = float((bands < 0).sum(axis=1).mean())
     pairs = []
     for lower in range(table.nbnd - 1):
         if top[lower] < -fermi_range or bottom[lower + 1] > fermi_range:
@@ -274,10 +277,11 @@ def pairs_near_fermi(
                 "next_band_bottom_eV": float(bottom[lower + 1]),
             }
         )
-    pairs.sort(key=lambda item: (abs(item["energy_at_min_gap_eV"]), item["occupied_bands"]))
+    pairs.sort(key=lambda item: (abs(item["occupied_bands"] - filling), item["occupied_bands"]))
     return {
         "fermi_range_eV": float(fermi_range),
         "fermi_energy_eV": table.fermi,
+        "filling_at_fermi": filling,
         "mesh": list(map(int, divisions)),
         "pairs": pairs,
     }
@@ -338,6 +342,7 @@ def _search(
     # The pass that found each node: 0 primary, 1 offset, 2.. the finer meshes, -1 a symmetry image.
     passes = [0] * len(nodes)
     levels: list[dict[str, Any]] = []
+    before = 0
     timings["refine_s"] = time.time() - started - timings["scan_s"]
     say(f"node refinement: {len(nodes)} touching points, {len(avoided)} avoided minima")
     _deadline(deadline, "the refinement")
@@ -363,9 +368,12 @@ def _search(
         say(f"offset pass: {len(found)} touching points, {added} new")
         save(_found(table, nodes, lower, "offset pass"))
         # A pass that still finds nodes says the mesh is too coarse for this pair: halve it.
+        # A finer pass that finds no fewer new nodes is not converging (touching points
+        # that are not isolated): the next mesh would cost eight times more to say the same.
         for level in range(1, int(mesh_refinements) + 1):
-            if not added:
+            if not added or (levels and added >= before):
                 break
+            before = added
             if _expired(deadline):
                 skipped.append("the mesh refinement")
                 break
