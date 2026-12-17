@@ -83,6 +83,12 @@ def filling(context: WannierStepContext) -> tuple[int | None, dict[str, Any]]:
     return None, info
 
 
+def mesh_points(context: WannierStepContext, spacing: float) -> int:
+    """The k-points of the scan mesh at ``spacing`` (1/Angstrom)."""
+    reciprocal = np.asarray(context.model.g_vec, dtype=float)
+    return int(np.prod([max(2, np.ceil(np.linalg.norm(b) / spacing)) for b in reciprocal]))
+
+
 def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
     """The band counts N to search and how they were chosen.
 
@@ -93,11 +99,12 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
     params = context.params
     fermi_range = params.get("weyl_fermi_range_eV")
     if not params.get("occupied_bands") and fermi_range:
+        spacing = float(params.get("weyl_mesh_spacing_invA", 0.03))
         found = pairs_near_fermi(
             context.model,
             fermi_range=float(fermi_range),
-            mesh_spacing=float(params.get("weyl_mesh_spacing_invA", 0.03)),
-            execution=context.parallel("Weyl band selection", 1, 1),
+            mesh_spacing=spacing,
+            execution=context.parallel("Weyl band selection", MATRICES_PER_K, mesh_points(context, spacing)),
         )
         limit = max(1, int(params.get("weyl_max_pairs", 8)))
         candidates = [pair["occupied_bands"] for pair in found["pairs"]]
@@ -152,9 +159,7 @@ def run_weyl(context: WannierStepContext) -> None:
         # The range that chose the pairs is also where their nodes are wanted.
         options["energy_window"] = (-occupation["fermi_range_eV"], occupation["fermi_range_eV"])
     budget = float(params.driver_value("time_budget_s", 0) or 0)
-    spacing = options["mesh_spacing"]
-    reciprocal = np.asarray(context.model.g_vec, dtype=float)
-    points = int(np.prod([max(2, np.ceil(np.linalg.norm(b) / spacing)) for b in reciprocal]))
+    points = mesh_points(context, options["mesh_spacing"])
     execution = context.parallel("Weyl node search", MATRICES_PER_K, points)
     results: list[Any] = []
     for position, n_occ in enumerate(chosen):
