@@ -395,7 +395,11 @@ def _search(
     sym_used = sym_tol if sym_scale is None else min(sym_tol, SYMMETRY_GAP_SHARE * sym_scale)
     kept = [op for op in operations if op["deviation_eV"] <= sym_used]
     completion_new = 0
+    # Images of touching points the mesh has not settled are as unsettled, and many times more.
+    unsettled = bool(levels and levels[-1]["new"])
     for _ in range(3):
+        if unsettled:
+            break
         if _expired(deadline):
             skipped.append("the symmetry completion")
             break

@@ -18,7 +18,8 @@
   is `complete` when the last pass adds no node, where 1.8.2 reported `incomplete` as
   soon as the offset pass added one. `mesh_levels` and `mesh_converged` record it.
   A finer mesh that finds no fewer new points than the pass before ends the refinement:
-  touching points that are not isolated do not converge.
+  touching points that are not isolated do not converge, and their symmetry images are
+  not searched.
 - `pairs_near_fermi(model, fermi_range=...)` is public in `queer.observables`.
 
 ## QUEER 1.8.2 Landau-Zener valleys and windows from the model

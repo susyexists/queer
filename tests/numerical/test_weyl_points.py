@@ -140,6 +140,8 @@ def test_refinement_stops_when_a_finer_mesh_finds_no_fewer_new_points():
     # A line is sampled at more points by every finer mesh: one level shows it, the rest are not run.
     result = search(nodal_ring(), mesh_spacing=1.6, mesh_refinements=3)
     assert [level["mesh"] for level in result.metadata["mesh_levels"]] == [[8, 8, 8]]
+    # Unsettled points are not completed by symmetry: their images would multiply them.
+    assert ORIGINS.index("symmetry") not in set(result["origin"])
     assert set(classes(result)) == {"nodal_line"}
 
 
