@@ -659,14 +659,14 @@ chirality, class and type:
 python -m queer generator run --step QUEER_WEYL --params queer_params.json
 ```
 
-- N is `occupied_bands` when set. Else `weyl_fermi_range_eV` searches every pair whose two
+- N is `occupied_bands` when set. Else `weyl_fermi_range_eV` (default 0.2 eV; 0 turns it off) searches every pair whose two
   bands both come within that range of E_F on the scan mesh
   (`queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at most
   `weyl_max_pairs` (default 8), and keeps the nodes inside the range. Nodes between two
   nearly degenerate bands below or above the gap are found this way without naming the
   pair. `occupation` lists the candidates with their smallest gap, `pairs` holds one
   summary per searched pair, and every node carries its `band_pair`.
-- Else N is the charge-neutral filling from `nelect` and the staged `.eig`. A semimetal
+- With the range off, or no pair inside it, N is the charge-neutral filling from `nelect` and the staged `.eig`. A semimetal
   has no isolated filled set, so the count at E_F is never used: without any of these, or
   on a model that is not periodic in 3D, the block says `applicable: false` and why.
 - The gap is scanned on a mesh of `weyl_mesh_spacing_invA` (default 0.03 1/A). Cone-like
