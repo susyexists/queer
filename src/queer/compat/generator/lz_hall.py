@@ -262,13 +262,17 @@ def run_lz_hall(context: WannierStepContext) -> None:
 
         valleys = laid_out(valleys, field_max)
         if not params.get("hall_field_max_V_m"):
-            # A default drive must be one the windows hold: lower it to where they do.
-            held = field_in_windows(valleys, field_max, t1)
-            fewer = valleys_at(scan, reciprocal, cut * held, cap)[0] if held < field_max else []
-            if fewer:
+            # A default drive must be one the windows hold: lower it to where they do
+            # (a few rounds, since a valley's extent follows the drive).
+            for _ in range(LOCAL_ROUNDS):
+                held = field_in_windows(valleys, field_max, t1)
+                lower = held < field_max * (1.0 - 1e-6)
+                fewer = valleys_at(scan, reciprocal, cut * held, cap)[0] if lower else []
+                if not fewer:
+                    break
                 field_max, field_source, valleys = held, "relaxation_window", laid_out(fewer, held)
         outside = max(float(v["window_tail_weight"]) for v in valleys)
-        if outside > TAIL_WEIGHT * (1.0 + 1e-9):
+        if outside > TAIL_WEIGHT * (1.0 + 1e-6):
             record.warn(
                 WARN_LZ_WINDOW,
                 f"the Landau-Zener windows leave {100 * outside:.0f}% of the tunnelled population "
@@ -654,7 +658,8 @@ def field_in_windows(valleys, field: float, t1: float) -> float:
     if not math.isfinite(per_field) or per_field <= 0:
         return field
     room = min(float(v["window_invA"]) - float(v["extent_invA"]) for v in valleys)
-    return min(field, room / per_field) if room > 0 else field
+    held = room / per_field * (1.0 - 1e-9) if room > 0 else field
+    return min(field, held)
 
 
 def choose_valleys(context, scan, reciprocal, cut: float) -> tuple[float, str, list[dict[str, Any]]]:
