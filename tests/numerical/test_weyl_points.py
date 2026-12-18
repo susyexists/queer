@@ -357,3 +357,26 @@ def test_lattice_point_groups(lattice, count):
     np.testing.assert_allclose(operations[0], np.eye(3), atol=1e-12)
     for rotation in operations:
         np.testing.assert_allclose(rotation @ rotation.T, np.eye(3), atol=1e-9)
+
+
+def test_a_cone_softer_than_the_rank_threshold_is_still_a_point_with_a_flux():
+    # In-plane velocity 2e-4 of the one along z: J reads as rank deficient, yet nothing continues the node.
+    result = search(two_node(in_plane=2e-4))
+    nodes = by_position(result)
+    assert classes(result) == ["weyl", "weyl"]
+    assert nodes["chirality"].tolist() == [1, -1]
+    assert [SOURCES[i] for i in nodes["chirality_source"]] == ["flux"] * 2
+    assert result.metadata["status"] == "complete"
+
+
+def test_the_line_test_follows_a_ring_and_stops_at_a_soft_point():
+    ring = search(nodal_ring())
+    table = nodes_module._Table(nodal_ring(), None)
+    step = nodes_module.LINE_STEP_SHARE * 0.6
+    for point in np.asarray(ring["kpoints"])[:4]:
+        right = np.linalg.svd(table.linearize(point[None, :], 0).jacobian[0])[2]
+        assert nodes_module._on_line(table, point, right, step, 0, 1e-6)
+    soft = nodes_module._Table(two_node(in_plane=2e-4), None)
+    node = np.array([0.0, 0.0, 0.25])
+    right = np.linalg.svd(soft.linearize(node[None, :], 0).jacobian[0])[2]
+    assert not nodes_module._on_line(soft, node, right, step, 0, 1e-6)

@@ -138,6 +138,36 @@ def _integer_tokens(body, context):
         raise ValueError(f"{context}: expected integer data") from error
 
 
+def write_hr(path: str | Path, translations, hopping, *, header: str = "written by QUEER") -> Path:
+    """Write a table as a plain ``_hr.dat`` whose degeneracies are all 1.
+
+    A model loaded with a Wigner-Seitz correction holds the corrected table, so its
+    export lets a code without that correction diagonalise the same Hamiltonian.
+    """
+    vectors = np.asarray(translations, dtype=np.int64).reshape(-1, 3)
+    blocks = np.asarray(hopping, dtype=np.complex128)
+    if blocks.ndim != 3 or blocks.shape[0] != len(vectors) or blocks.shape[1] != blocks.shape[2]:
+        raise ValueError("hopping must have shape (n_translations, n, n) matching translations")
+    if len(np.unique(vectors, axis=0)) != len(vectors):
+        raise ValueError("translations must be distinct")
+    if "\n" in header:
+        raise ValueError("header must be one line")
+    n = blocks.shape[1]
+    column, row = (index.ravel() + 1 for index in np.meshgrid(np.arange(n), np.arange(n), indexing="ij"))
+    target = Path(path)
+    with target.open("w", encoding="ascii") as stream:
+        stream.write(f"{header}\n{n:12d}\n{len(vectors):12d}\n")
+        for start in range(0, len(vectors), 15):
+            stream.write("".join("    1" for _ in vectors[start : start + 15]) + "\n")
+        for vector, block in zip(vectors, blocks, strict=True):
+            values = block.T.ravel()  # wannier90 order: the column index is the outer loop
+            table = np.column_stack(
+                [np.broadcast_to(vector, (n * n, 3)), row, column, values.real, values.imag]
+            )
+            np.savetxt(stream, table, fmt="%5d%5d%5d%5d%5d%22.14f%22.14f")
+    return target
+
+
 def read_hr(path: str | Path) -> WannierData:
     """Read by explicit orbital indices, preserving the HR degeneracy block."""
     source = Path(path)

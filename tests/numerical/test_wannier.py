@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from queer.execution import ExecutionOptions
-from queer.io.wannier import read_hr, read_wsvec
+from queer.io.wannier import read_hr, read_wsvec, write_hr
 from queer.model import model as LegacyModel
 from queer.models.wannier import NumericalError, WannierModel
 
@@ -193,3 +193,27 @@ def test_scheduler_budget_caps_processes_and_native_threads(monkeypatch):
     for kwargs in ({"workers": 0}, {"batch_size": False}, {"native_threads": -1}, {"memory_mb": np.nan}):
         with pytest.raises(ValueError):
             ExecutionOptions(**kwargs)
+
+
+def test_a_corrected_model_written_as_plain_hr_is_the_same_hamiltonian(tmp_path):
+    # The export carries the Wigner-Seitz correction in its table: a standard read must reproduce it.
+    corrected = WannierModel.from_directory(FIXTURES / "chain", interpolation="ws_distance")
+    write_hr(tmp_path / "wannier90_hr.dat", corrected.translations, corrected.hopping_matrices)
+    data = read_hr(tmp_path / "wannier90_hr.dat")
+    assert np.all(data.degeneracies == 1)
+    plain = WannierModel.from_directory(tmp_path, interpolation="standard")
+    for k in ([0.0, 0.0, 0.0], [0.137, 0.0, 0.0], [0.41, 0.23, -0.31]):
+        np.testing.assert_allclose(plain.hamiltonian(k), corrected.hamiltonian(k), atol=1e-12)
+
+
+def test_write_hr_keeps_the_complex_matrix_order_and_refuses_bad_tables(tmp_path):
+    rng = np.random.default_rng(5)
+    translations = np.array([[0, 0, 0], [1, 0, -2]])
+    hopping = rng.normal(size=(2, 3, 3)) + 1j * rng.normal(size=(2, 3, 3))
+    data = read_hr(write_hr(tmp_path / "x_hr.dat", translations, hopping))
+    order = [list(map(tuple, data.translations)).index(tuple(t)) for t in translations]
+    np.testing.assert_allclose(data.hopping[order], hopping, atol=1e-13)
+    with pytest.raises(ValueError, match="distinct"):
+        write_hr(tmp_path / "y_hr.dat", [[0, 0, 0], [0, 0, 0]], hopping)
+    with pytest.raises(ValueError, match="shape"):
+        write_hr(tmp_path / "y_hr.dat", translations, hopping[:, :2])

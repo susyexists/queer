@@ -93,6 +93,11 @@ SURFACE_GAP_SHARE = 0.25
 SYMMETRY_GAP_SHARE = 0.1
 # Avoided minima closer than this share of a mesh step are one minimum.
 FEATURE_SHARE = 0.05
+# The line test starts this share of a coarse mesh step off the point.
+LINE_STEP_SHARE = 0.25
+LINE_ITERATIONS = 30
+# Softest over stiffest velocity above which a cone still shapes its own surface.
+SOFT_SHARE = 1e-6
 COMPASS_ITERATIONS = 200
 COMPASS_STEP_MIN = 1e-8
 SUBMESH_POINT_LIMIT = 4_000_000
@@ -857,14 +862,14 @@ def _line_groups(table: _Table, nodes: np.ndarray, line: np.ndarray, step: float
 # ------------------------------------------------------------------ chirality
 
 
-def _surface_shape(singular: np.ndarray, right: np.ndarray, full_rank: bool) -> np.ndarray:
+def _surface_shape(singular: np.ndarray, right: np.ndarray, shaped: bool) -> np.ndarray:
     """The map from the unit cube to the surface around a node, in units of its half extent.
 
     With J = U S V^T the box q = r V diag(s_min / s) V^T v has |J q| = r s_min |v|: the
     cone's gap is the same on every face however anisotropic its velocities are. The
     map is symmetric positive, so the surface keeps its orientation.
     """
-    if not full_rank:
+    if not shaped:
         return np.eye(3)
     return right.T @ np.diag(singular[-1] / singular) @ right
 
@@ -887,19 +892,27 @@ def _characterize(
         jacobian = linear.jacobian[i]
         _, singular, right = np.linalg.svd(jacobian)
         full_rank = bool(singular[-1] > 1e-3 * max(singular[0], 1e-300))
+        # A very soft cone still has a surface of its own shape; an exactly flat direction has none.
+        shaped = bool(singular[-1] > SOFT_SHARE * max(singular[0], 1e-300))
         multifold = bool(min(linear.below[i], linear.above[i]) <= isolation)
         radius = min(radius_max, 0.4 * float(distance[i].min()), radius0)
-        shape = _surface_shape(singular, right, full_rank)
+        shape = _surface_shape(singular, right, shaped)
         # A linear cone opens 2 r s_min on the shaped surface; without one the old absolute floor.
-        slope = 2.0 * SURFACE_GAP_SHARE * float(singular[-1]) if full_rank else 0.0
+        slope = 2.0 * SURFACE_GAP_SHARE * float(singular[-1]) if shaped else 0.0
         late = _expired(deadline)
-        if late:
+        # A flat direction is tested for a line first, on the scale of the mesh: the points of
+        # one line crowd each other, and a surface sized by that spacing says nothing.
+        line = (
+            not late
+            and not full_rank
+            and _on_line(table, node, right, LINE_STEP_SHARE * radius0, lower, gap_tol)
+        )
+        if late or line:
             flux = {**_no_flux(n_occ, radius), "resolved": False, "differs": False}
         else:
             flux = _cube_chirality(table, node, n_occ, radius, shape, slope, isolation, deadline)
-        line = False
-        if not late and (not full_rank or not flux["resolved"]):
-            line = _on_line(table, node, right[-1], 0.5 * flux["radius"], lower, radius0, gap_tol)
+            if full_rank and not flux["resolved"]:
+                line = _on_line(table, node, right, 0.5 * flux["radius"], lower, gap_tol)
         determinant = float(np.linalg.det(jacobian))
         chi, source = 0, "none"
         if line:
@@ -919,7 +932,7 @@ def _characterize(
             "resolved": source == "flux",
             "not_reached": late,
             "larger_surface_differs": bool(flux["differs"]),
-            "chirality_det": int(np.sign(determinant)) if full_rank else 0,
+            "chirality_det": int(np.sign(determinant)) if shaped else 0,
             "full_rank": full_rank,
             "velocity": singular,
             "tilt": linear.tilt[i],
@@ -1039,16 +1052,31 @@ def _cube_chirality(table, node, n_occ, radius, shape, slope, isolation, deadlin
     return {**last, "chirality": last["chirality"] or 0, "resolved": False, "differs": False}
 
 
-def _on_line(table, node, direction, step, lower, radius0, gap_tol) -> bool:
-    """Whether Newton started off the node along ``direction`` lands on another touching point."""
+def _on_line(table, node, right, step, lower, gap_tol) -> bool:
+    """Whether the touching set goes on along the softest direction of ``node``, both ways.
+
+    From a start ``step`` along that direction, Gauss-Newton moves only across it. On a
+    line it closes the gap again; beside a point node, however soft, the gap stays open.
+    """
     if step <= 0:
         return False
-    offsets = table.fractional(np.outer([1.0, -1.0], step * np.asarray(direction)))
-    points, linear = _newton(table, node + offsets, lower, min(radius0, step), gap_tol)
-    if linear is None:
-        return False
-    distance = kernels.periodic_distance(points, node, table.reciprocal)[:, 0]
-    return bool(np.all(linear.gap <= gap_tol) and np.all(distance > 0.5 * step))
+    along, across = np.asarray(right[-1], float), np.asarray(right[:2], float)
+    for sign in (1.0, -1.0):
+        point = np.asarray(node, float) + table.fractional((sign * step * along)[None, :])[0]
+        closed = False
+        for _ in range(LINE_ITERATIONS):
+            linear = table.linearize(point[None, :], lower)
+            if linear.gap[0] <= gap_tol:
+                closed = True
+                break
+            move = -np.linalg.lstsq(linear.jacobian[0] @ across.T, linear.d0[0], rcond=1e-10)[0] @ across
+            length = float(np.linalg.norm(move))
+            if length < K_TOLERANCE:
+                break
+            point = point + table.fractional((move * min(1.0, step / length))[None, :])[0]
+        if not closed:
+            return False
+    return True
 
 
 # ------------------------------------------------------------------- result
