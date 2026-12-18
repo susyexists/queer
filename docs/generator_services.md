@@ -635,6 +635,8 @@ python -m queer generator run --step QUEER_LZ_HALL --params queer_params.json
   lines; `window_tail_weight` and `window_limit` say what was left out and why.
 - The drive range is `hall_field_max_V_m`, else twice the smallest E_c or the largest
   range below it at which the valleys stay separate and local.
+  A default range is lowered until the windows hold the injected population to 1e-2
+  (`relaxation_window`); a range they do not hold warns `lz_window_not_converged`.
 - Each valley's response (`hall_preset`, `relaxation_T1_ps`, `relaxation_T2_ps` with
   0 for no pure dephasing, `quadrature_du`) is prepared on the step's worker plan,
   its lines checkpointed in `.lz_hall_cache`; `time_budget_s` stops the step with

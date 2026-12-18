@@ -1,5 +1,16 @@
 # Migration notes
 
+## QUEER 1.8.4 Landau-Zener default drive held inside the windows
+
+`QUEER_LZ_HALL` keeps its settings; a default drive may be lower than before.
+
+- With no `hall_field_max_V_m`, the drive is lowered until every valley's window
+  holds the injected population to 1e-2, and the valleys are laid out again at that
+  drive. The record's drive source is then `relaxation_window`. A drive the windows
+  already held is unchanged.
+- A run whose windows leave more than 1e-2 outside (a drive set by hand, or a zone
+  too small to lower into) warns `lz_window_not_converged` with the weight left out.
+
 ## QUEER 1.8.3 Weyl band pairs from a Fermi range, mesh refined until converged
 
 `weyl_points` and `QUEER_WEYL` keep their settings and defaults; three settings are new.
