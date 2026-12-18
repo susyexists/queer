@@ -173,6 +173,32 @@ def test_the_window_follows_the_relaxation_length(tmp_path):
     assert valley["window_invA"] == pytest.approx(cap) and valley["window_tail_weight"] > TAIL_WEIGHT
 
 
+def test_a_default_drive_stays_where_the_windows_hold_the_population(tmp_path):
+    k0 = [0.4 / 32, 0.3 / 32, 0.0]
+    note = "the Landau-Zener windows leave"
+    # Twice the smallest E_c would carry the population about three windows far.
+    code, document = run_step(tmp_path / "auto", off_grid(-1.95, k0), relaxation_T1_ps=0.06)
+    block = document["lz_hall"]
+    assert code == EXIT_OK and block["field_max_source"] == "relaxation_window"
+    assert block["Ec_min_V_m"] / 13 < block["field_max_V_m"] < 2 * block["Ec_min_V_m"]
+    (valley,) = json.loads((tmp_path / "auto" / "Out" / "lz_hall.json").read_text())["valleys"]
+    assert valley["window_tail_weight"] <= TAIL_WEIGHT * (1 + 1e-6)
+    assert not any(note in message for message in document["warnings"])
+    # A drive asked for is kept, and the run says what its windows leave out.
+    asked = run_step(
+        tmp_path / "asked",
+        off_grid(-1.95, k0),
+        relaxation_T1_ps=0.06,
+        hall_field_max_V_m=2 * block["Ec_min_V_m"],
+    )[1]
+    assert asked["lz_hall"]["field_max_source"] == "hall_field_max_V_m"
+    assert any(note in message for message in asked["warnings"])
+    # No drive that tunnels at all fits the windows: the default stays, with the warning.
+    slow = run_step(tmp_path / "slow", off_grid(-1.95, k0))[1]
+    assert slow["lz_hall"]["field_max_source"] in ("twice_min_Ec", "locality")
+    assert any(note in message for message in slow["warnings"])
+
+
 def test_a_window_stops_before_the_next_valley_on_its_lines():
     reciprocal = 2 * np.pi * np.eye(3)
     e, t = np.array([1.0, 0, 0]), np.array([0, 1.0, 0])

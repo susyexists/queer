@@ -28,7 +28,9 @@ is specific to a material:
   valley), and its window grows along the field until the population injected
   at a crossing has decayed to 1e-2 at the strongest drive (the relaxation
   length e E_max T1 / hbar), short of the next valley on its lines; the weight
-  left outside is in ``window_tail_weight``. No window may
+  left outside is in ``window_tail_weight``. A default drive range is lowered to
+  where the windows hold that population (``field_max_source`` then says
+  ``relaxation_window``); a drive asked for beyond it runs with a warning. No window may
   hold a point together with its periodic image (2 sqrt 2 W below the shortest
   reciprocal vector), and the active regions may not pass a quarter of the
   zone: a drive asked for beyond that is no local avoided crossing,
@@ -69,6 +71,7 @@ from .results import (
     ERR_NUMERICAL,
     ERR_TIME_BUDGET,
     OUT_DIR,
+    WARN_LZ_WINDOW,
     WARN_PLOT_SKIPPED,
     RunnerError,
     write_json_atomic,
@@ -246,19 +249,33 @@ def run_lz_hall(context: WannierStepContext) -> None:
     cut = min(float(named_preset(PRESETS[preset]).quadrature.p_cut), math.log(1.0 / ACTIVE_WEIGHT))
     field_max, field_source, valleys = choose_valleys(context, scan, reciprocal, cut)
     if params.get("lz_origin_frac") is None:
-        valleys = centre_valleys(
-            context, native, valleys, scan, cut * field_max, reciprocal, direction, transverse
-        )
         t1 = float(params.driver_value("relaxation_T1_ps", 2.0)) * 1e-12
-        valleys = relax_windows(
-            valleys,
-            reciprocal,
-            context.periodic,
-            direction,
-            transverse,
-            float(kappa(field_max, t1)),
-            window_cap(reciprocal, context.periodic),
-        )
+        cap = window_cap(reciprocal, context.periodic)
+
+        def laid_out(found, field):
+            centred = centre_valleys(
+                context, native, found, scan, cut * field, reciprocal, direction, transverse
+            )
+            return relax_windows(
+                centred, reciprocal, context.periodic, direction, transverse, float(kappa(field, t1)), cap
+            )
+
+        valleys = laid_out(valleys, field_max)
+        if not params.get("hall_field_max_V_m"):
+            # A default drive must be one the windows hold: lower it to where they do.
+            held = field_in_windows(valleys, field_max, t1)
+            fewer = valleys_at(scan, reciprocal, cut * held, cap)[0] if held < field_max else []
+            if fewer:
+                field_max, field_source, valleys = held, "relaxation_window", laid_out(fewer, held)
+        outside = max(float(v["window_tail_weight"]) for v in valleys)
+        if outside > TAIL_WEIGHT * (1.0 + 1e-9):
+            record.warn(
+                WARN_LZ_WINDOW,
+                f"the Landau-Zener windows leave {100 * outside:.0f}% of the tunnelled population "
+                f"outside at {field_max:.4g} V/m: its carriers cross more of the zone than a local "
+                "avoided crossing holds, so the strongest drives are not converged "
+                "(lower hall_field_max_V_m or relaxation_T1_ps)",
+            )
     record_scan(context, scan, cut * field_max)
     options = _options(params, preset, field_max)
     block.update(
@@ -628,6 +645,16 @@ def relax_windows(valleys, reciprocal, periodic, direction, transverse, length: 
             }
         )
     return relaxed
+
+
+def field_in_windows(valleys, field: float, t1: float) -> float:
+    """The largest drive up to ``field`` at which every valley's window still holds the
+    population down to ``TAIL_WEIGHT`` (the relaxation length grows with the drive)."""
+    per_field = float(kappa(1.0, t1)) * math.log(1.0 / TAIL_WEIGHT)
+    if not math.isfinite(per_field) or per_field <= 0:
+        return field
+    room = min(float(v["window_invA"]) - float(v["extent_invA"]) for v in valleys)
+    return min(field, room / per_field) if room > 0 else field
 
 
 def choose_valleys(context, scan, reciprocal, cut: float) -> tuple[float, str, list[dict[str, Any]]]:
