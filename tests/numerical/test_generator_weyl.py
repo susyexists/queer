@@ -157,15 +157,93 @@ def test_the_default_range_finds_the_pairs_with_nothing_named(tmp_path):
     assert block["n_nodes"] == 4
 
 
-def test_a_range_with_no_pair_falls_back_to_the_electron_count(tmp_path):
-    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)), eig=True)
-    code, document = run_step(tmp_path, nelect=2, weyl_fermi_range_eV=0.1)
+def test_a_metal_with_no_pair_in_the_range_falls_back_to_the_electron_count(tmp_path):
+    # Tipped cones overlap the two bands everywhere, so the model is no insulator at its count.
+    stage(tmp_path, two_node(tilt=2.5), eig=True)
+    code, document = run_step(tmp_path, nelect=1, fermi_energy=20.0, weyl_fermi_range_eV=0.1)
     assert code == EXIT_OK, document.get("error")
     block = document["weyl"]
     occupation = block["occupation"]
-    assert occupation["source"] == "electron_count" and occupation["n_occ"] == 2
+    assert occupation["source"] == "electron_count" and occupation["n_occ"] == 1
     assert occupation["pairs_in_fermi_range"] == 0 and occupation["fermi_range_eV"] == 0.1
-    assert [pair["band_pair"] for pair in block["pairs"]] == [[2, 3]] and block["n_nodes"] == 0
+    assert [pair["band_pair"] for pair in block["pairs"]] == [[1, 2]] and block["n_nodes"] == 2
+
+
+def test_a_gapped_model_takes_the_range_from_its_band_edges(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)), eig=True)
+    code, document = run_step(tmp_path, nelect=2, weyl_fermi_range_eV=0.2)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    occupation = block["occupation"]
+    assert occupation["anchor"] == "band_edges" and occupation["n_occ"] == 2 and occupation["fermi_in_gap"]
+    edges = occupation["band_edges"]
+    assert -0.16 < edges["vbm_eV"] < -0.14 and 0.14 < edges["cbm_eV"] < 0.16
+    np.testing.assert_allclose(occupation["window_eV"], [edges["vbm_eV"] - 0.2, edges["cbm_eV"] + 0.2])
+    # About E_F alone the range reaches neither copy's nodes at -+0.3 eV.
+    assert occupation["searched"] == [2, 1, 3] and block["n_nodes"] == 4
+    assert block["charge_neutral"]["source"] == "electron_count"
+    assert block["charge_neutral"]["energy_eV"] == pytest.approx(0.0, abs=1e-9)
+    assert "fermi_outside_model_gap" not in document["warning_codes"]
+
+
+def test_a_fermi_energy_inside_a_band_is_reported_and_the_edges_still_anchor(tmp_path):
+    # The DFT E_F 0.05 eV below the model's valence top, as a coarse SCF mesh leaves it.
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)), eig=True)
+    code, document = run_step(tmp_path, nelect=2, fermi_energy=-0.2)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    occupation = block["occupation"]
+    assert occupation["anchor"] == "band_edges" and occupation["fermi_in_gap"] is False
+    assert "fermi_outside_model_gap" in document["warning_codes"]
+    assert sorted(occupation["searched"]) == [1, 2, 3] and block["n_nodes"] == 4
+    assert block["charge_neutral"]["energy_eV"] == pytest.approx(0.2, abs=1e-9)
+    data = json.loads((tmp_path / "Out" / "weyl_nodes.json").read_text())
+    np.testing.assert_allclose(
+        sorted(n["energy_eV"] for n in data["nodes"]), [-0.1, -0.1, 0.5, 0.5], atol=1e-8
+    )
+    np.testing.assert_allclose(
+        sorted(n["energy_cnp_eV"] for n in data["nodes"]), [-0.3, -0.3, 0.3, 0.3], atol=1e-8
+    )
+
+
+def test_a_weyl_semimetal_with_a_wrong_fermi_energy_is_searched_at_its_nodes(tmp_path):
+    # Off the mesh the nodes leave a small gap between the pair, which then anchors the range.
+    stage(tmp_path, two_node(), eig=True)
+    code, document = run_step(tmp_path, nelect=1, fermi_energy=1.0, weyl_fermi_range_eV=0.2)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    assert block["occupation"]["anchor"] == "band_edges" and block["n_nodes"] == 2
+    data = json.loads((tmp_path / "Out" / "weyl_nodes.json").read_text())
+    np.testing.assert_allclose([n["energy_eV"] for n in data["nodes"]], [-1.0, -1.0], atol=1e-8)
+
+
+def test_nodes_a_small_symmetry_breaking_can_move_past_each_other_are_reported(tmp_path):
+    # Close nodes with a soft cone along z: 0.2 eV of broken mirror moves them past each other.
+    stage(tmp_path, two_node(k0=0.3, broken=0.1))
+    code, document = run_step(tmp_path, occupied_bands=1, weyl_mesh_spacing_invA=0.3)
+    assert code == EXIT_OK, document.get("error")
+    pair = document["weyl"]["pairs"][0]
+    assert pair["n_nodes"] == 2 and pair["near_operations"]
+    assert 0.1 < pair["symmetry_breaking_eV"] <= 0.2
+    assert "weyl_near_symmetry" in document["warning_codes"]
+    data = json.loads((tmp_path / "Out" / "weyl_nodes.json").read_text())
+    for node in data["nodes"]:
+        assert node["position_sensitivity_invA"] == pytest.approx(
+            pair["symmetry_breaking_eV"] / min(node["velocity_eV_A"])
+        )
+        assert node["nearest_node_invA"] == pytest.approx(0.6, abs=1e-6)
+        assert node["position_unsettled"] is True
+
+
+def test_distant_nodes_are_settled_under_a_small_breaking(tmp_path):
+    stage(tmp_path, two_node(broken=0.05))
+    code, document = run_step(tmp_path, occupied_bands=1)
+    assert code == EXIT_OK, document.get("error")
+    assert document["weyl"]["pairs"][0]["near_operations"]
+    assert "weyl_near_symmetry" not in document["warning_codes"]
+    data = json.loads((tmp_path / "Out" / "weyl_nodes.json").read_text())
+    assert {node["position_unsettled"] for node in data["nodes"]} == {False}
+    assert all(node["position_sensitivity_invA"] < node["nearest_node_invA"] for node in data["nodes"])
 
 
 def test_a_named_pair_wins_over_the_fermi_range(tmp_path):

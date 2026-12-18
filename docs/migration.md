@@ -1,5 +1,22 @@
 # Migration notes
 
+## QUEER 1.8.6 Weyl range from a gapped model's band edges
+
+`QUEER_WEYL` keeps its settings. A run with no pair named on a model gapped at its
+charge-neutral filling may search other pairs than before.
+
+- When `nelect` and the staged `.eig` give the charge-neutral filling and the model is
+  gapped there, `weyl_fermi_range_eV` runs from the valence top minus the range to the
+  conduction bottom plus it, instead of E_F +- range. A metal, or a model without a
+  verified count, keeps E_F. `occupation` records `anchor`, `window_eV`, `band_edges` and
+  `charge_neutral_eV`; `fermi_outside_model_gap` warns when E_F lies outside the gap.
+- `charge_neutral` is the level at the electron count (it was the first searched
+  pair's), and every node's `energy_cnp_eV` is against it.
+- `pairs_near_fermi` takes `occupied_bands` for this anchor. `weyl_points` adds
+  `near_operations` and `symmetry_breaking_eV`, and each node gains
+  `position_sensitivity_invA`, `nearest_node_invA` and `position_unsettled`;
+  `weyl_near_symmetry` warns for a pair with unsettled nodes. Status rules are unchanged.
+
 ## QUEER 1.8.5 Landau-Zener defaults follow HHH's published figures
 
 `QUEER_LZ_HALL` keeps its settings; four defaults change, and a run that sets them

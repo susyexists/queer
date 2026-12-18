@@ -107,6 +107,8 @@ WARN_CHERN_UNCONVERGED = "chern_unconverged"
 WARN_FERMI_SEA_COARSE = "fermi_sea_under_resolved"
 WARN_FERMI_MODE_GAPPED = "fermi_mode_on_gapped_filling"
 WARN_LZ_WINDOW = "lz_window_not_converged"
+WARN_FERMI_OUTSIDE_GAP = "fermi_outside_model_gap"
+WARN_NEAR_SYMMETRY = "weyl_near_symmetry"
 
 APPROXIMATION_NOTE = (
     "Tight-binding (diagonal position) approximation, as in the Generator's PythTB engine: the "

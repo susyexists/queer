@@ -159,6 +159,40 @@ def test_pairs_near_the_fermi_energy_are_those_whose_bands_both_reach_the_range(
         pairs_near_fermi(model, fermi_range=0.0)
 
 
+def test_a_gapped_count_anchors_the_pairs_on_its_band_edges():
+    model = stacked(two_node(scale=0.03), (-0.3, 0.3))
+    found = pairs_near_fermi(model, fermi_range=0.2, mesh_spacing=SPACING, occupied_bands=2)
+    edges = found["band_edges"]
+    assert found["anchor"] == "band_edges" and found["fermi_in_gap"] is True
+    assert edges["gap_eV"] == pytest.approx(edges["cbm_eV"] - edges["vbm_eV"]) and edges["gap_eV"] > 0.28
+    np.testing.assert_allclose(found["window_eV"], [edges["vbm_eV"] - 0.2, edges["cbm_eV"] + 0.2])
+    assert found["charge_neutral_eV"] == pytest.approx(0.0, abs=1e-12)
+    assert [pair["occupied_bands"] for pair in found["pairs"]] == [2, 1, 3]
+    # Without the count the same range about E_F reaches only the gapped pair.
+    plain = pairs_near_fermi(model, fermi_range=0.2, mesh_spacing=SPACING)
+    assert plain["anchor"] == "fermi_energy" and [p["occupied_bands"] for p in plain["pairs"]] == [2]
+    with pytest.raises(ValueError, match="occupied_bands"):
+        pairs_near_fermi(model, fermi_range=0.2, mesh_spacing=SPACING, occupied_bands=4)
+
+
+def test_an_operation_broken_by_less_than_the_splitting_is_a_near_operation():
+    exact = search(two_node()).metadata
+    broken = search(two_node(broken=0.05)).metadata
+    mirror = (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+
+    def near(metadata):
+        return {tuple(map(tuple, op["rotation"])): op["deviation_eV"] for op in metadata["near_operations"]}
+
+    # The model keeps the mirror; operations that mix z with x or y it breaks by eV.
+    assert mirror not in near(exact) and exact["symmetry_breaking_eV"] > 1.0
+    assert 0.05 < near(broken)[mirror] <= 0.1
+    assert (
+        broken["symmetry_breaking_eV"] == min(near(broken).values())
+        and 0.05 < broken["symmetry_breaking_eV"] <= 0.1
+    )
+    assert all(broken["sym_tol_used_eV"] < d < broken["pair_gap_median_eV"] for d in near(broken).values())
+
+
 def test_energy_window_keeps_the_nodes_inside_it():
     result = search(four_node(energy_shift=0.5), energy_window=(-0.4, 0.4))
     np.testing.assert_allclose(result["energy"], -0.25, atol=1e-8)

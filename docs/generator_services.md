@@ -662,12 +662,18 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
 ```
 
 - N is `occupied_bands` when set. Else `weyl_fermi_range_eV` (default 0.2 eV; 0 turns it off) searches every pair whose two
-  bands both come within that range of E_F on the scan mesh
-  (`queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at most
+  bands both come within that range on the scan mesh
+  (`queer.observables.nodes.pairs_near_fermi`), nearest first and at most
   `weyl_max_pairs` (default 8), and keeps the nodes inside the range. Nodes between two
   nearly degenerate bands below or above the gap are found this way without naming the
   pair. `occupation` lists the candidates with their smallest gap, `pairs` holds one
   summary per searched pair, and every node carries its `band_pair`.
+- The range is about E_F, unless the model is gapped at its charge-neutral filling (from
+  `nelect` and the staged `.eig`): then it runs from the valence top minus the range to
+  the conduction bottom plus the range (`occupation.anchor: band_edges`, `window_eV`,
+  `band_edges`). An SCF on a coarse mesh can miss a narrow gap's edges and leave E_F
+  inside a band; `fermi_outside_model_gap` says so, and `energy_cnp_eV` gives each node
+  against the mid-gap level.
 - With the range off, or no pair inside it, N is the charge-neutral filling from `nelect` and the staged `.eig`. A semimetal
   has no isolated filled set, so the count at E_F is never used: without any of these, or
   on a model that is not periodic in 3D, the block says `applicable: false` and why.
@@ -680,7 +686,13 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
 - Lattice operations the spectrum keeps within `weyl_sym_tol_meV`, and within a tenth of
   the pair's median splitting (`pair_gap_median_eV`; the tolerance used is
   `sym_tol_used_eV`), seed the images of every node and group the nodes into orbits
-  (`weyl_symmetry`). Each image's chirality is computed, never inferred.
+  (`weyl_symmetry`). Each image's chirality is computed, never inferred. Dropped
+  operations broken by less than the pair's median splitting are its `near_operations`;
+  the smallest such breaking is `symmetry_breaking_eV`, a fit that breaks a true symmetry
+  looks like this. Each node's `position_sensitivity_invA` is that breaking over its
+  softest velocity. `weyl_near_symmetry` warns when that exceeds the distance to the
+  nearest other node of the pair (`position_unsettled`): then the model's accuracy does
+  not settle how many nodes there are or where.
 - Chirality is the FHS Berry flux of bands 1..N through a cube in the node's own metric
   (every face sees the same cone gap; half extent at most `weyl_chirality_radius_invA`),
   cross-checked against sign det J. The surface halves until its half-size copy carries
@@ -704,7 +716,7 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   WannierTools reads no `wsvec`, so compare its nodes with this step at `ws_correction: off`.
 
 The step writes the `weyl` block (counts, net chirality, orbits, E_F and the model's
-charge-neutral level), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,
+charge-neutral level at its electron count), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,
 its energy against E_F and the charge-neutral level, the gap, both chiralities, class,
 type, velocities and flux cube) and `Out/weyl_nodes_bz.png`, where opposite charges that
 project onto one point get a marker of their own.

@@ -5,13 +5,16 @@
 pair (N, N+1):
 
 - **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` (0.2 eV; 0
-  turns it off) searches every pair whose two bands both come within that range of E_F
-  (:func:`~queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at
-  most ``weyl_max_pairs``, keeping the nodes inside the range. With the range off, or
-  no pair inside it, N is the charge-neutral filling the DFT run's NELECT implies,
-  verified against the staged ``.eig`` (:meth:`~WannierStepContext.electron_count`).
-  Without any of these, or for a model that is not periodic in 3D, the step reports
-  ``applicable: false``.
+  turns it off) searches every pair whose two bands both come within that range
+  (:func:`~queer.observables.nodes.pairs_near_fermi`), the pair at the Fermi level or
+  gap first and at most ``weyl_max_pairs``, keeping the nodes inside the range. The
+  range is about E_F, or, when the model is gapped at its charge-neutral filling, from
+  the valence top minus the range to the conduction bottom plus it: a coarse SCF
+  mesh can leave E_F anywhere in or near a narrow gap (``fermi_outside_model_gap``
+  says so). With the range off, or no pair inside it, N is the charge-neutral filling
+  the DFT run's NELECT implies, verified against the staged ``.eig``
+  (:meth:`~WannierStepContext.electron_count`). Without any of these, or for a model
+  that is not periodic in 3D, the step reports ``applicable: false``.
 - **The search** runs on the step's worker plan with ``weyl_mesh_spacing_invA``,
   ``weyl_gap_tol_meV``, ``weyl_symmetry`` and ``weyl_sym_tol_meV``,
   ``weyl_offset_pass``, ``weyl_mesh_refinements``, ``weyl_refine_factor``, ``weyl_max_seeds``,
@@ -20,10 +23,13 @@ pair (N, N+1):
 
 The step writes the ``weyl`` block of ``queer_results.json`` (status and its
 reasons, counts by class, net chirality, orbits, E_F and the model's
-charge-neutral level), ``Out/weyl_nodes.json`` (every node: fractional and
-Cartesian k, energy against E_F and the charge-neutral level, gap, chirality
-from the flux and from sign det J, class, type, velocities and the flux cube)
-and ``Out/weyl_nodes_bz.png``.
+charge-neutral level at its electron count), ``Out/weyl_nodes.json`` (every node:
+fractional and Cartesian k, energy against E_F and the charge-neutral level, gap,
+chirality from the flux and from sign det J, class, type, velocities, the flux
+cube, and how far the model's smallest near-symmetry breaking can move it) and
+``Out/weyl_nodes_bz.png``. ``weyl_near_symmetry`` marks a pair whose nodes such a
+breaking can move farther than their nearest neighbour: their number and places
+are not settled at the model's accuracy.
 """
 
 from __future__ import annotations
@@ -40,6 +46,8 @@ from .results import (
     ERR_NUMERICAL,
     ERR_TIME_BUDGET,
     OUT_DIR,
+    WARN_FERMI_OUTSIDE_GAP,
+    WARN_NEAR_SYMMETRY,
     WARN_PLOT_SKIPPED,
     RunnerError,
     write_json_atomic,
@@ -93,33 +101,42 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
     """The band counts N to search and how they were chosen.
 
     ``occupied_bands`` names one pair. Else ``weyl_fermi_range_eV`` takes every
-    pair that can touch within that range of E_F, the pair the Fermi level cuts first and at most
-    ``weyl_max_pairs``. With the range off, or no pair inside it, the pair of the verified electron count.
+    pair that can touch within that range of E_F, or of the band edges of a model
+    gapped at its verified electron count, nearest first and at most ``weyl_max_pairs``.
+    With the range off, or no pair inside it, the pair of the verified electron count.
     """
     params = context.params
     fermi_range = params.get("weyl_fermi_range_eV")
     if not params.get("occupied_bands") and fermi_range:
+        n_occ, occupation = filling(context)
         spacing = float(params.get("weyl_mesh_spacing_invA", 0.03))
         found = pairs_near_fermi(
             context.model,
             fermi_range=float(fermi_range),
             mesh_spacing=spacing,
+            occupied_bands=n_occ,
             execution=context.parallel("Weyl band selection", MATRICES_PER_K, mesh_points(context, spacing)),
         )
         limit = max(1, int(params.get("weyl_max_pairs", 8)))
         candidates = [pair["occupied_bands"] for pair in found["pairs"]]
-        info = {
+        info: dict[str, Any] = {
             "source": "fermi_range",
             "fermi_range_eV": found["fermi_range_eV"],
+            "anchor": found["anchor"],
+            "window_eV": found["window_eV"],
             "filling_at_fermi": found["filling_at_fermi"],
-            "candidates": found["pairs"],
-            "searched": candidates[:limit],
-            "not_searched": candidates[limit:],
         }
+        for key in ("band_edges", "charge_neutral_eV", "fermi_in_gap"):
+            if key in found:
+                info[key] = found[key]
+        if "electron_count" in occupation:
+            info["electron_count"] = occupation["electron_count"]
+        if n_occ is not None:
+            info["n_occ"] = n_occ
+        info.update(candidates=found["pairs"], searched=candidates[:limit], not_searched=candidates[limit:])
         if candidates:
             return candidates[:limit], info
-        # A gapped model has no pair in the range: its charge-neutral pair is still searched.
-        n_occ, occupation = filling(context)
+        # A metal with every pair outside the range: its charge-neutral pair is still searched.
         if n_occ is None:
             return [], info
         return [n_occ], {**occupation, "fermi_range_eV": found["fermi_range_eV"], "pairs_in_fermi_range": 0}
@@ -164,7 +181,17 @@ def run_weyl(context: WannierStepContext) -> None:
     options = settings(params)
     if occupation.get("source") == "fermi_range" and options["energy_window"] is None:
         # The range that chose the pairs is also where their nodes are wanted.
-        options["energy_window"] = (-occupation["fermi_range_eV"], occupation["fermi_range_eV"])
+        options["energy_window"] = tuple(occupation["window_eV"])
+    if occupation.get("anchor") == "band_edges" and not occupation.get("fermi_in_gap"):
+        edges = occupation["band_edges"]
+        side = "below the valence top" if edges["vbm_eV"] > 0 else "above the conduction bottom"
+        record.warn(
+            WARN_FERMI_OUTSIDE_GAP,
+            f"E_F ({context.fermi:.4f} eV) lies {max(edges['vbm_eV'], -edges['cbm_eV']):.3f} eV {side} of the "
+            f"model, gapped at its {occupation['n_occ']} charge-neutral bands; the Fermi range is taken from "
+            f"the band edges ({edges['vbm_eV']:+.3f} and {edges['cbm_eV']:+.3f} eV against E_F), and "
+            f"energy_cnp_eV gives each node against the mid-gap level.",
+        )
     budget = float(params.driver_value("time_budget_s", 0) or 0)
     points = mesh_points(context, options["mesh_spacing"])
     execution = context.parallel("Weyl node search", MATRICES_PER_K, points)
@@ -213,13 +240,17 @@ def run_weyl(context: WannierStepContext) -> None:
             raise RunnerError(ERR_NUMERICAL, f"the node search failed: {error}") from error
         except ValueError as error:
             raise RunnerError(ERR_BAD_PARAMS, f"the node search refused its settings: {error}") from error
+    first = results[0].metadata
+    neutral = charge_neutral(occupation, first)
     nodes: list[dict[str, Any]] = []
     orbits: list[dict[str, Any]] = []
     pairs = []
     for result in results:
         meta = result.metadata
         pair = meta["band_pair"]
-        mine = node_records(result)
+        mine = node_records(
+            result, context.model.g_vec, neutral["energy_eV"] if neutral.get("valid") else None
+        )
         for node in mine:
             node.update(index=len(nodes), band_pair=pair, orbit=node["orbit"] + len(orbits))
             nodes.append(node)
@@ -245,6 +276,8 @@ def run_weyl(context: WannierStepContext) -> None:
                 "missing_images": meta["missing_images"],
                 "sym_tol_used_eV": meta["sym_tol_used_eV"],
                 "pair_gap_median_eV": meta["pair_gap_median_eV"],
+                "near_operations": meta["near_operations"],
+                "symmetry_breaking_eV": meta["symmetry_breaking_eV"],
                 "skipped_stages": meta["skipped_stages"],
                 "smallest_avoided_gap_eV": min((a["gap_eV"] for a in meta["avoided"]), default=None),
                 "timings": meta["timings"],
@@ -253,7 +286,17 @@ def run_weyl(context: WannierStepContext) -> None:
         orbits += [
             {**orbit, "orbit": orbit["orbit"] + len(orbits), "band_pair": pair} for orbit in meta["orbits"]
         ]
-    first = results[0].metadata
+        unsettled = [n for n in counted if n["position_unsettled"]]
+        if unsettled:
+            record.warn(
+                WARN_NEAR_SYMMETRY,
+                f"bands {pair[0]}/{pair[1]}: {len(unsettled)} of {len(counted)} nodes can move farther than "
+                f"their nearest neighbour under {meta['symmetry_breaking_eV'] * 1e3:.2g} meV, the smallest "
+                f"breaking of a lattice operation in the model, which is below the pair's median splitting "
+                f"({meta['pair_gap_median_eV'] * 1e3:.2g} meV); a fit that breaks a true symmetry looks like "
+                f"this. Their number and places are not settled at the model's accuracy; a symmetrised "
+                f"model settles them.",
+            )
     several = len(results) > 1
     counted = [n for n in nodes if n["class"] in ("weyl", "higher_order")]
     energies = [n["energy_eV"] for n in counted]
@@ -288,7 +331,7 @@ def run_weyl(context: WannierStepContext) -> None:
         n_type_ii=sum(p["n_type_ii"] for p in pairs),
         energy_range_eV=[min(energies), max(energies)] if energies else None,
         fermi_energy_eV=first["fermi_energy_eV"],
-        charge_neutral=first["charge_neutral"],
+        charge_neutral=neutral,
         orbits=orbits,
         nodal_lines=[line for r in results for line in r.metadata["nodal_lines"]],
         mesh=first["mesh"],
@@ -319,7 +362,11 @@ def run_weyl(context: WannierStepContext) -> None:
                 "k_frac": "reduced coordinates of the model's reciprocal vectors, centred in [-1/2, 1/2)",
                 "k_cart_invA": "Cartesian, the image closest to Gamma (2 pi included)",
                 "energy_eV": "relative to the step's E_F",
-                "energy_cnp_eV": "relative to the model's charge-neutral level on the scan mesh",
+                "energy_cnp_eV": "relative to the model's charge-neutral level on the scan mesh (mid-gap when gapped)",
+                "position_sensitivity_invA": "the smallest near-symmetry breaking of the pair over the node's "
+                "softest velocity: how far a perturbation that size moves it",
+                "position_unsettled": "position_sensitivity_invA exceeds the distance to the nearest other "
+                "counted node of the pair (nearest_node_invA)",
                 "band_pair": "the node is a touching of bands N and N+1; its chirality is the flux of bands 1..N",
                 "chirality": first["chirality_convention"],
                 "chirality_source": "flux: the integer surface flux; local_model: sign det J of the "
@@ -337,15 +384,49 @@ def run_weyl(context: WannierStepContext) -> None:
     )
 
 
-def node_records(result) -> list[dict[str, Any]]:
-    """One JSON record per touching point of the search result."""
-    cnp = result.metadata["charge_neutral"]
-    shift = cnp["energy_eV"] if cnp.get("valid") else None
+def charge_neutral(occupation: dict[str, Any], first: dict[str, Any]) -> dict[str, Any]:
+    """The level that holds the model's charge-neutral bands on the scan mesh, against E_F.
+
+    From the band selection at the verified electron count when it ran, else the
+    first pair's own level (its N is the count unless a pair was named).
+    """
+    if occupation.get("charge_neutral_eV") is not None:
+        return {
+            "energy_eV": occupation["charge_neutral_eV"],
+            "valid": True,
+            "occupied_bands": occupation["n_occ"],
+            "source": "electron_count",
+        }
+    return {**first["charge_neutral"], "occupied_bands": first["band_pair"][0], "source": "band_pair"}
+
+
+def nearest_counted(result, reciprocal) -> np.ndarray:
+    """Each touching point's distance (1/Angstrom) to the nearest other counted node of its pair."""
+    counted = np.isin([CLASSES[int(c)] for c in result["node_class"]], ("weyl", "higher_order"))
+    points = np.asarray(result["kpoints"], float).reshape(-1, 3)
+    if len(points) > 4000 or counted.sum() < 2:
+        return np.full(len(points), np.inf)
+    delta = points[:, None, :] - points[None, counted, :]
+    distance = np.linalg.norm((delta - np.round(delta)) @ np.asarray(reciprocal, float), axis=-1)
+    distance[distance < 1e-12] = np.inf
+    return np.asarray(distance.min(axis=1))
+
+
+def node_records(result, reciprocal, shift: float | None = None) -> list[dict[str, Any]]:
+    """One JSON record per touching point; ``shift`` is the charge-neutral level against E_F."""
+    if shift is None:
+        cnp = result.metadata["charge_neutral"]
+        shift = cnp["energy_eV"] if cnp.get("valid") else None
+    breaking = result.metadata.get("symmetry_breaking_eV")
+    nearest = nearest_counted(result, reciprocal)
     nodes = []
     for i in range(len(result["energy"])):
         cls = CLASSES[int(result["node_class"][i])]
         ratio = float(result["type_ii_ratio"][i])
         energy = float(result["energy"][i])
+        softest = float(np.min(result["velocity"][i]))
+        reach = breaking / softest if breaking and softest > 0 else None
+        counts = cls in ("weyl", "higher_order")
         nodes.append(
             {
                 "index": i,
@@ -366,6 +447,10 @@ def node_records(result) -> list[dict[str, Any]]:
                 else ("II" if ratio > 1 else "I"),
                 "type_ii_ratio": ratio,
                 "velocity_eV_A": [float(x) for x in result["velocity"][i]],
+                "position_sensitivity_invA": reach,
+                "nearest_node_invA": float(nearest[i]) if np.isfinite(nearest[i]) else None,
+                # Moved farther than its neighbour, a node may merge with it or change partners.
+                "position_unsettled": bool(counts and reach is not None and reach > nearest[i]),
                 "tilt_eV_A": [float(x) for x in result["tilt"][i]],
                 "multifold": bool(result["multifold"][i]),
                 "isolation_below_eV": float(result["isolation_below"][i]),

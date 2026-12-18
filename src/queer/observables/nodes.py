@@ -22,7 +22,10 @@ comes from the model's own data:
    within ``sym_tol`` and within a tenth of the pair's median splitting there
    (an operation that moves the bands by more than the pair is split says
    nothing about where the pair touches), so magnetism or a symmetry-breaking
-   Wannier fit drops operations by itself. Images of every node seed the search again (orbit
+   Wannier fit drops operations by itself. A dropped operation broken by less than the
+   pair's median splitting is listed in ``near_operations``: a fit that breaks a true
+   symmetry looks like that, and the pair's nodes can move under it. Images of every node
+   seed the search again (orbit
    completion) and group the nodes into orbits. Chiralities of images are
    computed, never inferred: a k-map does not say whether an operation is
    unitary or antiunitary.
@@ -241,30 +244,57 @@ def pairs_near_fermi(
     *,
     fermi_range: float,
     mesh_spacing: float = 0.03,
+    occupied_bands: int | None = None,
     execution: ExecutionOptions | None = None,
 ) -> dict[str, Any]:
     """The band pairs (N, N+1) that can touch within ``fermi_range`` (eV) of the Fermi energy.
 
     A node at energy E holds both bands of its pair at E, so a pair is kept when
-    band N reaches up to E_F - range and band N+1 down to E_F + range somewhere
+    band N reaches up to the window's bottom and band N+1 down to its top somewhere
     on the scan mesh. ``pairs`` lists each kept N with the smallest gap of its
     pair on the mesh and the energy there. The order is by the distance of N from
     ``filling_at_fermi``, the mean number of bands below E_F on the mesh: the pair
     the Fermi level cuts comes first.
+
+    ``occupied_bands``, the charge-neutral band count, adds the band edges at that
+    filling and the level that holds it on the mesh (``charge_neutral_eV``). When
+    band N's top lies below band N+1's bottom the model is gapped there: the window
+    becomes VBM - range .. CBM + range and the order starts from N, because a coarse
+    DFT mesh can put E_F anywhere in or near a narrow gap. Otherwise the window
+    stays E_F +- range.
     """
     if not math.isfinite(float(fermi_range)) or float(fermi_range) <= 0:
         raise ValueError("fermi_range must be positive")
     if not math.isfinite(float(mesh_spacing)) or float(mesh_spacing) <= 0:
         raise ValueError("mesh_spacing must be positive")
     table = _Table(model, execution)
+    if occupied_bands is not None and not 1 <= int(occupied_bands) < table.nbnd:
+        raise ValueError(f"occupied_bands must lie in [1, {table.nbnd - 1}]")
     divisions = [max(2, math.ceil(float(np.linalg.norm(b)) / mesh_spacing)) for b in table.reciprocal]
     with execution_session(table.options):
         bands = table.scan(kmesh(divisions), 0, window=table.nbnd)[2] - table.fermi
     top, bottom = bands.max(axis=0), bands.min(axis=0)
     filling = float((bands < 0).sum(axis=1).mean())
+    low, high = -float(fermi_range), float(fermi_range)
+    reference: float = filling
+    extra: dict[str, Any] = {"anchor": "fermi_energy"}
+    if occupied_bands is not None:
+        n_occ = int(occupied_bands)
+        values = np.sort(bands.ravel())
+        count = n_occ * len(bands)
+        vbm, cbm = float(top[n_occ - 1]), float(bottom[n_occ])
+        extra.update(
+            occupied_bands=n_occ,
+            band_edges={"vbm_eV": vbm, "cbm_eV": cbm, "gap_eV": max(0.0, cbm - vbm)},
+            charge_neutral_eV=float(0.5 * (values[count - 1] + values[count])),
+        )
+        if cbm > vbm:
+            low, high = vbm - float(fermi_range), cbm + float(fermi_range)
+            reference = n_occ
+            extra.update(anchor="band_edges", fermi_in_gap=bool(vbm <= 0.0 <= cbm))
     pairs = []
     for lower in range(table.nbnd - 1):
-        if top[lower] < -fermi_range or bottom[lower + 1] > fermi_range:
+        if top[lower] < low or bottom[lower + 1] > high:
             continue
         gap = bands[:, lower + 1] - bands[:, lower]
         where = int(np.argmin(gap))
@@ -277,11 +307,13 @@ def pairs_near_fermi(
                 "next_band_bottom_eV": float(bottom[lower + 1]),
             }
         )
-    pairs.sort(key=lambda item: (abs(item["occupied_bands"] - filling), item["occupied_bands"]))
+    pairs.sort(key=lambda item: (abs(item["occupied_bands"] - reference), item["occupied_bands"]))
     return {
         "fermi_range_eV": float(fermi_range),
         "fermi_energy_eV": table.fermi,
         "filling_at_fermi": filling,
+        "window_eV": [low, high],
+        **extra,
         "mesh": list(map(int, divisions)),
         "pairs": pairs,
     }
@@ -394,6 +426,9 @@ def _search(
     operations, sym_scale = _symmetry(table, lower) if symmetry else (_identity(), None)
     sym_used = sym_tol if sym_scale is None else min(sym_tol, SYMMETRY_GAP_SHARE * sym_scale)
     kept = [op for op in operations if op["deviation_eV"] <= sym_used]
+    # Broken by less than the pair is split: a fit that breaks a true symmetry looks like this, and
+    # so does a weak physical breaking; either can move the pair's nodes.
+    near = [op for op in operations if sym_scale is not None and sym_used < op["deviation_eV"] < sym_scale]
     completion_new = 0
     # Images of touching points the mesh has not settled are as unsettled, and many times more.
     unsettled = bool(levels and levels[-1]["new"])
@@ -454,6 +489,7 @@ def _search(
             completion_new=completion_new,
             operations=operations,
             kept=len(kept),
+            near=near,
             missing_images=missing,
             lines=lines,
             origin=origin,
@@ -1155,6 +1191,8 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
         "symmetry_completion_new": int(info["completion_new"]),
         "operations": info["operations"],
         "operations_kept": int(info["kept"]),
+        "near_operations": info["near"],
+        "symmetry_breaking_eV": min((op["deviation_eV"] for op in info["near"]), default=None),
         "missing_images": int(info["missing_images"]),
         "orbits": orbit_summary,
         "nodal_lines": info["lines"],
