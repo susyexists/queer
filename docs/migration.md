@@ -1,8 +1,9 @@
 # Migration notes
 
-## QUEER 1.8.4 Landau-Zener default drive held inside the windows
+## QUEER 1.8.4 Landau-Zener default drive held inside the windows; Weyl Fermi range on by default
 
 `QUEER_LZ_HALL` keeps its settings; a default drive may be lower than before.
+`QUEER_WEYL` searches the band pairs near E_F unless told otherwise.
 
 - With no `hall_field_max_V_m`, the drive is lowered until every valley's window
   holds the injected population to 1e-2, and the valleys are laid out again at that
@@ -10,6 +11,11 @@
   already held is unchanged.
 - A run whose windows leave more than 1e-2 outside (a drive set by hand, or a zone
   too small to lower into) warns `lz_window_not_converged` with the weight left out.
+- `QUEER_WEYL`: `weyl_fermi_range_eV` defaults to 0.2 eV (it was unset), so a run with
+  no pair named searches every pair within that range of E_F and keeps the nodes inside
+  it; 0 turns the range off. When no pair lies inside the range (a gapped model), the
+  pair at the charge-neutral filling is searched as before, and `occupation` records
+  `pairs_in_fermi_range: 0`. `weyl_points` itself is unchanged.
 
 ## QUEER 1.8.3 Weyl band pairs from a Fermi range, mesh refined until converged
 
