@@ -16,10 +16,11 @@ charge-neutral filling may search other pairs than before.
   `near_operations` and `symmetry_breaking_eV`, and each node gains
   `position_sensitivity_invA`, `nearest_node_invA` and `position_unsettled`;
   `weyl_near_symmetry` warns for a pair with unsettled nodes. Status rules are unchanged.
-- A touching point with a flat direction is tested for a line first, a quarter of a coarse
-  mesh step along that direction with moves only across it. Points of one line are then
-  `nodal_line` whatever their spacing, where some read `unresolved` before; a cone softer
-  than a thousandth of its stiffest velocity gets its flux on a surface of its own shape.
+- A touching point with a flat direction (a velocity under a thousandth of the stiffest) is
+  tested for a line first: a quarter of a coarse mesh step along that direction, with moves
+  only across it, the gap must stay under what that same threshold calls flat. Points of one
+  line are then `nodal_line` whatever their spacing, where some read `unresolved` before, and
+  a line a fit gaps by micro-eV is a line, not a row of Weyl points.
 - `queer.io.wannier.write_hr` writes a table as a plain `_hr.dat` with every degeneracy 1.
   Written from a model loaded with the Wigner-Seitz correction, it lets WannierTools or
   Z2Pack diagonalise the Hamiltonian QUEER searched.
