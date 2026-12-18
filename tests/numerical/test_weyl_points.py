@@ -302,6 +302,22 @@ def test_compass_search_moves_every_start_to_its_own_minimum():
     np.testing.assert_allclose(found[0], 0, atol=1e-6)
 
 
+def test_the_derivative_of_the_table_is_the_sum_over_its_translations():
+    rng = np.random.default_rng(7)
+    model = embedded(two_node())
+    table = nodes_module._Table(model, None)
+    points = rng.uniform(-0.5, 0.5, (5, 3))
+    got = kernels.bloch_derivatives(table.translations, table.hopping, table.lattice, points)
+    vectors = table.translations @ table.lattice
+    phase = np.exp(2j * np.pi * points @ table.translations.T)
+    want = np.einsum("kr,ra,rij->kaij", phase, 1j * vectors, table.hopping)
+    np.testing.assert_allclose(got, 0.5 * (want + want.conj().swapaxes(-1, -2)), atol=1e-13)
+    step = 1e-5 * np.linalg.inv(table.reciprocal)[0]
+    ahead = kernels.bloch_hamiltonians(table.translations, table.hopping, points + step)
+    behind = kernels.bloch_hamiltonians(table.translations, table.hopping, points - step)
+    np.testing.assert_allclose(got[:, 0], (ahead - behind) / 2e-5, atol=1e-8)
+
+
 def test_small_batches_split_over_the_workers_of_one_pool(monkeypatch):
     from queer.execution import ExecutionOptions
 

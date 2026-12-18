@@ -2,8 +2,14 @@
 
 ## QUEER 1.8.6 Weyl range from a gapped model's band edges
 
-`QUEER_WEYL` keeps its settings. A run with no pair named on a model gapped at its
-charge-neutral filling may search other pairs than before.
+`QUEER_WEYL` keeps its settings; two defaults change. A run with no pair named may
+search other pairs than before.
+
+- `weyl_fermi_range_eV` defaults to 0.5 eV (it was 0.2) and `weyl_max_pairs` to 32 (it
+  was 8): published Weyl points lie up to about 0.4 eV from the Fermi level, and a large
+  model has more than eight pairs in that range. A run that sets them is unchanged.
+- `time_budget_s` is shared nearest pair first: a pair may use half of what is left and
+  never less than an equal share (the split was equal). Far pairs are the ones cut short.
 
 - When `nelect` and the staged `.eig` give the charge-neutral filling and the model is
   gapped there, `weyl_fermi_range_eV` runs from the valence top minus the range to the

@@ -58,9 +58,10 @@ def bloch_derivatives(
     phase = np.exp(2j * np.pi * (points @ np.asarray(translations, float).T))
     flat = np.asarray(hopping).reshape(len(vectors), -1)
     nb = hopping.shape[1]
-    out = np.empty((len(points), 3, nb, nb), complex)
-    for axis in range(3):
-        out[:, axis] = ((phase * (1j * vectors[:, axis])) @ flat).reshape(len(points), nb, nb)
+    # One product for the three axes: every product streams the whole table, and that
+    # stream, not the arithmetic, is what a batch of a few points waits for.
+    weights = phase[:, None, :] * (1j * vectors.T)[None, :, :]
+    out = (weights.reshape(-1, len(vectors)) @ flat).reshape(len(points), 3, nb, nb)
     return 0.5 * (out + out.conj().swapaxes(-1, -2))
 
 

@@ -661,10 +661,10 @@ chirality, class and type:
 python -m queer generator run --step QUEER_WEYL --params queer_params.json
 ```
 
-- N is `occupied_bands` when set. Else `weyl_fermi_range_eV` (default 0.2 eV; 0 turns it off) searches every pair whose two
+- N is `occupied_bands` when set. Else `weyl_fermi_range_eV` (default 0.5 eV; 0 turns it off) searches every pair whose two
   bands both come within that range on the scan mesh
   (`queer.observables.nodes.pairs_near_fermi`), nearest first and at most
-  `weyl_max_pairs` (default 8), and keeps the nodes inside the range. Nodes between two
+  `weyl_max_pairs` (default 32), and keeps the nodes inside the range. Nodes between two
   nearly degenerate bands below or above the gap are found this way without naming the
   pair. `occupation` lists the candidates with their smallest gap, `pairs` holds one
   summary per searched pair, and every node carries its `band_pair`.
@@ -706,7 +706,8 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
 - `weyl_energy_window_eV` (relative to E_F) keeps only the nodes inside it. The zero sum
   holds over the whole zone, so a window search is not asked for it
   (`net_chirality_scope`).
-- `time_budget_s` stops the step with `queer_time_budget` only while no touching point is
+- `time_budget_s` is shared nearest pair first: each pair may use half of what is left and
+  never less than an equal share. It stops the step with `queer_time_budget` only while no touching point is
   known. After that the remaining stages are skipped (`skipped_stages`), nodes nearest
   E_F or the window's centre get their flux first, and the step ends `incomplete` with
   its nodes. `Out/weyl_nodes_checkpoint.json` holds the touching points from the end of

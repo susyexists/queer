@@ -17,7 +17,7 @@ from weyl_models import stacked, two_node
 from queer.compat.generator.pythtb_params import translate_pythtb
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import capabilities, run
-from queer.compat.generator.weyl import settings, shared_projection
+from queer.compat.generator.weyl import budget_share, settings, shared_projection
 
 FAST = {
     "step_type": "QUEER_WEYL",
@@ -152,7 +152,7 @@ def test_the_default_range_finds_the_pairs_with_nothing_named(tmp_path):
     code, document = run_step(tmp_path)
     assert code == EXIT_OK, document.get("error")
     block = document["weyl"]
-    assert block["occupation"]["source"] == "fermi_range" and block["occupation"]["fermi_range_eV"] == 0.2
+    assert block["occupation"]["source"] == "fermi_range" and block["occupation"]["fermi_range_eV"] == 0.5
     assert sorted(pair["band_pair"][0] for pair in block["pairs"] if pair["n_nodes"]) == [1, 3]
     assert block["n_nodes"] == 4
 
@@ -269,6 +269,17 @@ def test_a_layer_does_not_apply(tmp_path):
     code, document = run_step(tmp_path, occupied_bands=1)
     assert code == EXIT_OK
     assert document["weyl"]["applicable"] is False and "3D band structure" in document["weyl"]["reason"]
+
+
+def test_the_time_budget_favours_the_pairs_nearest_the_fermi_level():
+    # Eight pairs on a full budget: the first three may use 1/2, 1/4 and 1/8 of it, far above 1/8 each.
+    left, used = 1.0, []
+    for pairs_left in range(8, 0, -1):
+        used.append(left * budget_share(pairs_left))
+        left -= used[-1]
+    assert used[:3] == [0.5, 0.25, 0.125] and used[0] > 3 * (1 / 8)
+    assert left == pytest.approx(0.0) and min(budget_share(n) for n in range(1, 65)) == 0.5
+    assert budget_share(1) == 1.0 and budget_share(2) == 0.5
 
 
 def test_a_spent_time_budget_stops_the_step(tmp_path):

@@ -4,7 +4,7 @@
 :class:`~queer.compat.generator.wannier_steps.WannierStepContext`, for the band
 pair (N, N+1):
 
-- **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` (0.2 eV; 0
+- **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` (0.5 eV; 0
   turns it off) searches every pair whose two bands both come within that range
   (:func:`~queer.observables.nodes.pairs_near_fermi`), the pair at the Fermi level or
   gap first and at most ``weyl_max_pairs``, keeping the nodes inside the range. The
@@ -117,7 +117,7 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
             occupied_bands=n_occ,
             execution=context.parallel("Weyl band selection", MATRICES_PER_K, mesh_points(context, spacing)),
         )
-        limit = max(1, int(params.get("weyl_max_pairs", 8)))
+        limit = max(1, int(params.get("weyl_max_pairs", 32)))
         candidates = [pair["occupied_bands"] for pair in found["pairs"]]
         info: dict[str, Any] = {
             "source": "fermi_range",
@@ -142,6 +142,16 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
         return [n_occ], {**occupation, "fermi_range_eV": found["fermi_range_eV"], "pairs_in_fermi_range": 0}
     n_occ, occupation = filling(context)
     return ([] if n_occ is None else [n_occ]), occupation
+
+
+def budget_share(pairs_left: int) -> float:
+    """The share of the remaining time budget the next pair may use.
+
+    The pairs come nearest the Fermi level first. Each may take half of what is left
+    and never less than an equal share, so a wide range with many far pairs cannot
+    cut the near ones short; what a pair leaves unused goes to the next.
+    """
+    return max(0.5, 1.0 / max(1, int(pairs_left)))
 
 
 def run_weyl(context: WannierStepContext) -> None:
@@ -214,9 +224,8 @@ def run_weyl(context: WannierStepContext) -> None:
                 },
             )
 
-        # Each pair gets an equal share of what is left, so the first cannot starve the rest.
         left = started + budget - time.time()
-        deadline = time.time() + left / (len(chosen) - position) if budget else None
+        deadline = time.time() + left * budget_share(len(chosen) - position) if budget else None
         try:
             results.append(
                 weyl_points(
