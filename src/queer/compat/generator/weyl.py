@@ -4,13 +4,13 @@
 :class:`~queer.compat.generator.wannier_steps.WannierStepContext`, for the band
 pair (N, N+1):
 
-- **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` searches
-  every pair whose two bands both come within that range of E_F
+- **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` (0.2 eV; 0
+  turns it off) searches every pair whose two bands both come within that range of E_F
   (:func:`~queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at
-  most ``weyl_max_pairs``, keeping the nodes inside the range. Else N is the
-  charge-neutral filling the DFT run's NELECT implies, verified against the
-  staged ``.eig`` (:meth:`~WannierStepContext.electron_count`). Without any of
-  these, or for a model that is not periodic in 3D, the step reports
+  most ``weyl_max_pairs``, keeping the nodes inside the range. With the range off, or
+  no pair inside it, N is the charge-neutral filling the DFT run's NELECT implies,
+  verified against the staged ``.eig`` (:meth:`~WannierStepContext.electron_count`).
+  Without any of these, or for a model that is not periodic in 3D, the step reports
   ``applicable: false``.
 - **The search** runs on the step's worker plan with ``weyl_mesh_spacing_invA``,
   ``weyl_gap_tol_meV``, ``weyl_symmetry`` and ``weyl_sym_tol_meV``,
@@ -94,7 +94,7 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
 
     ``occupied_bands`` names one pair. Else ``weyl_fermi_range_eV`` takes every
     pair that can touch within that range of E_F, the pair the Fermi level cuts first and at most
-    ``weyl_max_pairs``. Else the pair of the verified electron count.
+    ``weyl_max_pairs``. With the range off, or no pair inside it, the pair of the verified electron count.
     """
     params = context.params
     fermi_range = params.get("weyl_fermi_range_eV")
@@ -116,7 +116,13 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
             "searched": candidates[:limit],
             "not_searched": candidates[limit:],
         }
-        return candidates[:limit], info
+        if candidates:
+            return candidates[:limit], info
+        # A gapped model has no pair in the range: its charge-neutral pair is still searched.
+        n_occ, occupation = filling(context)
+        if n_occ is None:
+            return [], info
+        return [n_occ], {**occupation, "fermi_range_eV": found["fermi_range_eV"], "pairs_in_fermi_range": 0}
     n_occ, occupation = filling(context)
     return ([] if n_occ is None else [n_occ]), occupation
 

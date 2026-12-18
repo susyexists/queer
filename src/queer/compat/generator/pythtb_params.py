@@ -155,7 +155,7 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "weyl_sym_tol_meV": 10.0,
         "weyl_offset_pass": True,
         "weyl_mesh_refinements": 2,
-        "weyl_fermi_range_eV": None,
+        "weyl_fermi_range_eV": 0.2,
         "weyl_max_pairs": 8,
         "weyl_refine_factor": 4,
         "weyl_max_seeds": 4000,

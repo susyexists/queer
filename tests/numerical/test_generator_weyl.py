@@ -99,7 +99,7 @@ def test_a_tipped_cone_is_type_ii(tmp_path):
 
 def test_the_pair_comes_from_the_electron_count(tmp_path):
     stage(tmp_path, two_node(), eig=True)
-    code, document = run_step(tmp_path, nelect=1)
+    code, document = run_step(tmp_path, nelect=1, weyl_fermi_range_eV=0)
     assert code == EXIT_OK, document.get("error")
     occupation = document["weyl"]["occupation"]
     assert occupation["source"] == "electron_count" and occupation["n_occ"] == 1
@@ -147,6 +147,27 @@ def test_a_fermi_range_without_bands_does_not_apply(tmp_path):
     assert document["weyl"]["applicable"] is False and "weyl_fermi_range_eV" in document["weyl"]["reason"]
 
 
+def test_the_default_range_finds_the_pairs_with_nothing_named(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.15, 0.15)))
+    code, document = run_step(tmp_path)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    assert block["occupation"]["source"] == "fermi_range" and block["occupation"]["fermi_range_eV"] == 0.2
+    assert sorted(pair["band_pair"][0] for pair in block["pairs"] if pair["n_nodes"]) == [1, 3]
+    assert block["n_nodes"] == 4
+
+
+def test_a_range_with_no_pair_falls_back_to_the_electron_count(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)), eig=True)
+    code, document = run_step(tmp_path, nelect=2, weyl_fermi_range_eV=0.1)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    occupation = block["occupation"]
+    assert occupation["source"] == "electron_count" and occupation["n_occ"] == 2
+    assert occupation["pairs_in_fermi_range"] == 0 and occupation["fermi_range_eV"] == 0.1
+    assert [pair["band_pair"] for pair in block["pairs"]] == [[2, 3]] and block["n_nodes"] == 0
+
+
 def test_a_named_pair_wins_over_the_fermi_range(tmp_path):
     stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)))
     code, document = run_step(tmp_path, occupied_bands=3, weyl_fermi_range_eV=0.35)
@@ -158,7 +179,7 @@ def test_a_named_pair_wins_over_the_fermi_range(tmp_path):
 
 def test_without_a_count_the_step_does_not_apply(tmp_path):
     stage(tmp_path, two_node())
-    code, document = run_step(tmp_path)
+    code, document = run_step(tmp_path, weyl_fermi_range_eV=0)
     assert code == EXIT_OK
     block = document["weyl"]
     assert block["applicable"] is False and "set occupied_bands" in block["reason"]
