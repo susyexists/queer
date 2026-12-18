@@ -1,5 +1,21 @@
 # Migration notes
 
+## QUEER 1.8.5 Landau-Zener defaults follow HHH's published figures
+
+`QUEER_LZ_HALL` keeps its settings; four defaults change, and a run that sets them
+explicitly is unchanged.
+
+- `relaxation_T2_ps` defaults to 0, an infinite T2 (it was 2 ps). The published maps
+  (Fig. 5c, Ext. Data Fig. 7a) need T2 = infinity, although the text prints 2 ps.
+- `hall_preset` defaults to `paper_figures`, the published figures' 1/(4 pi) scale
+  (it was `paper`). Every amplitude in A/m is 1/(4 pi) of the earlier default's.
+- `quadrature_du` defaults to 0.15 (it was 0.3). With two crossings per line and no
+  dephasing, 0.3 leaves 1-5 % in the high harmonics; 0.15 is converged.
+- `hall_field_points` defaults to 301 (it was 41), so the drive grid resolves the
+  high-harmonic fringes.
+- The drive range keeps its automatic default. A figure that compares several models
+  on one axis sets `hall_field_max_V_m` for all of them.
+
 ## QUEER 1.8.4 Landau-Zener default drive held inside the windows; Weyl Fermi range on by default
 
 `QUEER_LZ_HALL` keeps its settings; a default drive may be lower than before.

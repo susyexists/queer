@@ -639,6 +639,8 @@ python -m queer generator run --step QUEER_LZ_HALL --params queer_params.json
   (`relaxation_window`); a range they do not hold warns `lz_window_not_converged`.
 - Each valley's response (`hall_preset`, `relaxation_T1_ps`, `relaxation_T2_ps` with
   0 for no pure dephasing, `quadrature_du`) is prepared on the step's worker plan,
+  by default with HHH's published-figure settings: `paper_figures`, T1 = 2 ps, T2 = 0,
+  du = 0.15, and 301 drive amplitudes. None of them depends on the material.
   its lines checkpointed in `.lz_hall_cache`; `time_budget_s` stops the step with
   `queer_time_budget`, and a rerun resumes.
 - `lz_origin_frac` and `lz_window_invA` fix one valley by hand, to reproduce a

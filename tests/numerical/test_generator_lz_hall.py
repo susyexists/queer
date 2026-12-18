@@ -242,7 +242,9 @@ def test_a_spent_time_budget_keeps_the_lines_for_a_rerun(tmp_path):
     assert (tmp_path / ".lz_hall_cache").is_dir()
 
 
-@pytest.mark.parametrize(("given", "seconds"), [(0, math.inf), (0.0, math.inf), (3.0, 3e-12), (None, 2e-12)])
+@pytest.mark.parametrize(
+    ("given", "seconds"), [(0, math.inf), (0.0, math.inf), (3.0, 3e-12), (None, math.inf)]
+)
 def test_a_zero_dephasing_time_is_an_infinite_t2(given, seconds):
     # The wizard's T2 = 0 (the published figures' setting) must not fall back to 2 ps.
     values = {"step_type": "QUEER_LZ_HALL", "relaxation_T1_ps": 2.0}

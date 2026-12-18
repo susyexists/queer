@@ -66,6 +66,7 @@ from ...finite_field.native import FieldPlane
 from ...finite_field.units import critical_field, kappa
 from .occupation import refine_minimum
 from .plots import new_figure, save_figure
+from .pythtb_params import DEFAULT_PARAMS
 from .results import (
     ERR_BAD_PARAMS,
     ERR_NUMERICAL,
@@ -228,7 +229,7 @@ def run_lz_hall(context: WannierStepContext) -> None:
         )
         return
     pair = (int(occupied) - 1, int(occupied))
-    preset = str(params.driver_value("hall_preset", "paper")).lower()
+    preset = str(params.driver_value("hall_preset", DEFAULT_PARAMS["hall_preset"])).lower()
     if preset not in PRESETS:
         raise RunnerError(ERR_BAD_PARAMS, f"hall_preset must be one of {sorted(PRESETS)}")
     lattice = np.asarray(context.lattice, dtype=float)
@@ -297,7 +298,7 @@ def run_lz_hall(context: WannierStepContext) -> None:
         field_max_V_m=field_max,
         field_max_source=field_source,
     )
-    count = int(params.driver_value("hall_field_points", 41))
+    count = int(params.driver_value("hall_field_points", DEFAULT_PARAMS["hall_field_points"]))
     # The last amplitude is the prepared E_max exactly (the harmonics refuse one beyond).
     fields = np.minimum(np.linspace(field_max / count, field_max, count), field_max)
     n_max = int(params.driver_value("hall_harmonics_max", 31))
@@ -399,15 +400,14 @@ def _options(params, preset: str, field_max: float) -> dict[str, Any]:
     from ...finite_field.config import resolve_options
 
     # T2 = 0 is no pure dephasing: an infinite T2. Read as given, since the
-    # driver's "or default" would turn that 0 into the 2 ps default.
-    given = params.get("relaxation_T2_ps")
-    t2 = 2.0 if given is None else float(given)
+    # driver's "or default" would turn a 0 into its fallback.
+    t2 = float(params.get("relaxation_T2_ps", DEFAULT_PARAMS["relaxation_T2_ps"]))
     overrides = {
         "preset": PRESETS[preset],
         "drive.E_max": field_max,
         "relaxation.T1": float(params.driver_value("relaxation_T1_ps", 2.0)) * 1e-12,
         "relaxation.T2": math.inf if t2 == 0 else t2 * 1e-12,
-        "quadrature.du": float(params.driver_value("quadrature_du", 0.3)),
+        "quadrature.du": float(params.driver_value("quadrature_du", DEFAULT_PARAMS["quadrature_du"])),
     }
     resolved = resolve_options(overrides)
     return {"overrides": overrides, "p_cut": float(resolved.quadrature.p_cut)}

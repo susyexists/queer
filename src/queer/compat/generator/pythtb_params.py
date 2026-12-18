@@ -139,12 +139,14 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         # The Landau-Zener Hall response (QUEER_LZ_HALL only).
         "field_angle_deg": 0.0,
         "hall_field_max_V_m": None,
-        "hall_field_points": 41,
+        # HHH's published maps: T2 infinite (0), their 1/(4 pi) scale, a transverse step
+        # converged for lines with two crossings, and a drive grid that resolves the fringes.
+        "hall_field_points": 301,
         "hall_harmonics_max": 31,
         "relaxation_T1_ps": 2.0,
-        "relaxation_T2_ps": 2.0,
-        "hall_preset": "paper",
-        "quadrature_du": 0.3,
+        "relaxation_T2_ps": 0.0,
+        "hall_preset": "paper_figures",
+        "quadrature_du": 0.15,
         "lz_scan_mesh": 96,
         "lz_origin_frac": None,
         "lz_window_invA": None,
