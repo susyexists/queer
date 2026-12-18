@@ -4,14 +4,17 @@
 :class:`~queer.compat.generator.wannier_steps.WannierStepContext`, for the band
 pair (N, N+1):
 
-- **N** is ``occupied_bands`` when set, else the charge-neutral filling the DFT
-  run's NELECT implies, verified against the staged ``.eig``
-  (:meth:`~WannierStepContext.electron_count`). A semimetal has no isolated
-  filled set, so the count at E_F is never used: without either, or for a
-  model that is not periodic in 3D, the step reports ``applicable: false``.
+- **N** is ``occupied_bands`` when set. Else ``weyl_fermi_range_eV`` searches
+  every pair whose two bands both come within that range of E_F
+  (:func:`~queer.observables.nodes.pairs_near_fermi`), the pair the Fermi level cuts first and at
+  most ``weyl_max_pairs``, keeping the nodes inside the range. Else N is the
+  charge-neutral filling the DFT run's NELECT implies, verified against the
+  staged ``.eig`` (:meth:`~WannierStepContext.electron_count`). Without any of
+  these, or for a model that is not periodic in 3D, the step reports
+  ``applicable: false``.
 - **The search** runs on the step's worker plan with ``weyl_mesh_spacing_invA``,
   ``weyl_gap_tol_meV``, ``weyl_symmetry`` and ``weyl_sym_tol_meV``,
-  ``weyl_offset_pass``, ``weyl_refine_factor``, ``weyl_max_seeds``,
+  ``weyl_offset_pass``, ``weyl_mesh_refinements``, ``weyl_refine_factor``, ``weyl_max_seeds``,
   ``weyl_chirality_radius_invA`` and ``weyl_energy_window_eV`` (relative to
   E_F). It stops with ``queer_time_budget`` once ``time_budget_s`` is spent.
 
@@ -30,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from ...observables.nodes import CLASSES, weyl_points
+from ...observables.nodes import CLASSES, ORIGINS, pairs_near_fermi, weyl_points
 from .plots import new_figure, save_figure
 from .results import (
     ERR_BAD_PARAMS,
@@ -45,7 +48,6 @@ from .wannier_steps import WannierStepContext
 
 NODES_FILE = f"{OUT_DIR}/weyl_nodes.json"
 CHECKPOINT_FILE = f"{OUT_DIR}/weyl_nodes_checkpoint.json"
-ORIGINS = ("primary", "offset", "symmetry")
 # Matrices of n_orb^2 a k-point holds at once in the search (H, its three
 # derivatives and the eigenvectors).
 MATRICES_PER_K = 8
@@ -60,6 +62,7 @@ def settings(params) -> dict[str, Any]:
         "symmetry": bool(params.get("weyl_symmetry", True)),
         "sym_tol": float(params.get("weyl_sym_tol_meV", 10.0)) * 1e-3,
         "offset_pass": bool(params.get("weyl_offset_pass", True)),
+        "mesh_refinements": int(params.get("weyl_mesh_refinements", 2)),
         "refine_factor": int(params.get("weyl_refine_factor", 4)),
         "max_seeds": int(params.get("weyl_max_seeds", 4000)),
         "chirality_radius": float(params.get("weyl_chirality_radius_invA", 0.02)),
@@ -80,8 +83,46 @@ def filling(context: WannierStepContext) -> tuple[int | None, dict[str, Any]]:
     return None, info
 
 
+def mesh_points(context: WannierStepContext, spacing: float) -> int:
+    """The k-points of the scan mesh at ``spacing`` (1/Angstrom)."""
+    reciprocal = np.asarray(context.model.g_vec, dtype=float)
+    return int(np.prod([max(2, np.ceil(np.linalg.norm(b) / spacing)) for b in reciprocal]))
+
+
+def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
+    """The band counts N to search and how they were chosen.
+
+    ``occupied_bands`` names one pair. Else ``weyl_fermi_range_eV`` takes every
+    pair that can touch within that range of E_F, the pair the Fermi level cuts first and at most
+    ``weyl_max_pairs``. Else the pair of the verified electron count.
+    """
+    params = context.params
+    fermi_range = params.get("weyl_fermi_range_eV")
+    if not params.get("occupied_bands") and fermi_range:
+        spacing = float(params.get("weyl_mesh_spacing_invA", 0.03))
+        found = pairs_near_fermi(
+            context.model,
+            fermi_range=float(fermi_range),
+            mesh_spacing=spacing,
+            execution=context.parallel("Weyl band selection", MATRICES_PER_K, mesh_points(context, spacing)),
+        )
+        limit = max(1, int(params.get("weyl_max_pairs", 8)))
+        candidates = [pair["occupied_bands"] for pair in found["pairs"]]
+        info = {
+            "source": "fermi_range",
+            "fermi_range_eV": found["fermi_range_eV"],
+            "filling_at_fermi": found["filling_at_fermi"],
+            "candidates": found["pairs"],
+            "searched": candidates[:limit],
+            "not_searched": candidates[limit:],
+        }
+        return candidates[:limit], info
+    n_occ, occupation = filling(context)
+    return ([] if n_occ is None else [n_occ]), occupation
+
+
 def run_weyl(context: WannierStepContext) -> None:
-    """Nodes of the pair (N, N+1), their chiralities, orbits and types."""
+    """Nodes of each selected pair (N, N+1), their chiralities, orbits and types."""
     params = context.params
     record = context.record
     started = time.time()
@@ -93,107 +134,188 @@ def run_weyl(context: WannierStepContext) -> None:
             f"{list(context.periodic)} only."
         )
         return
-    n_occ, occupation = filling(context)
+    try:
+        chosen, occupation = selection(context)
+    except ValueError as error:
+        raise RunnerError(ERR_BAD_PARAMS, f"the band selection refused its settings: {error}") from error
     block["occupation"] = occupation
-    if n_occ is None:
+    if not chosen and occupation.get("source") == "fermi_range":
+        block["reason"] = (
+            f"No band pair can touch within {occupation['fermi_range_eV']} eV of E_F; "
+            f"widen weyl_fermi_range_eV."
+        )
+        return
+    if not chosen:
         why = (occupation.get("electron_count") or {}).get("reason") or "NELECT of the DFT run is unknown"
         block["reason"] = (
-            f"No band count: {why}. A semimetal's filling cannot be read at E_F; set occupied_bands."
+            f"No band count: {why}. A semimetal's filling cannot be read at E_F; set occupied_bands "
+            f"or weyl_fermi_range_eV."
         )
         return
-    if not 1 <= n_occ < context.n_orb:
-        block["reason"] = f"N = {n_occ} leaves no band pair (N, N+1) in a {context.n_orb}-band model."
+    if not all(1 <= n < context.n_orb for n in chosen):
+        block["reason"] = f"N = {chosen} leaves no band pair (N, N+1) in a {context.n_orb}-band model."
         return
     options = settings(params)
+    if occupation.get("source") == "fermi_range" and options["energy_window"] is None:
+        # The range that chose the pairs is also where their nodes are wanted.
+        options["energy_window"] = (-occupation["fermi_range_eV"], occupation["fermi_range_eV"])
     budget = float(params.driver_value("time_budget_s", 0) or 0)
-    spacing = options["mesh_spacing"]
-    reciprocal = np.asarray(context.model.g_vec, dtype=float)
-    points = int(np.prod([max(2, np.ceil(np.linalg.norm(b) / spacing)) for b in reciprocal]))
+    points = mesh_points(context, options["mesh_spacing"])
     execution = context.parallel("Weyl node search", MATRICES_PER_K, points)
+    results: list[Any] = []
+    for position, n_occ in enumerate(chosen):
 
-    def checkpoint(state: dict[str, Any]) -> None:
-        # The touching points reach the disk before any chirality: a killed job keeps them.
-        write_json_atomic(
-            context.workspace / CHECKPOINT_FILE,
+        def checkpoint(state: dict[str, Any], done=tuple(results)) -> None:
+            # The touching points reach the disk before any chirality: a killed job keeps them.
+            write_json_atomic(
+                context.workspace / CHECKPOINT_FILE,
+                {
+                    "stage": state["stage"],
+                    "band_pair": state["band_pair"],
+                    "pairs_finished": [r.metadata["band_pair"] for r in done],
+                    "k_frac": np.asarray(state["kpoints"], float),
+                    "k_cart_invA": np.asarray(state["kpoints_cartesian"], float),
+                    "energy_eV": np.asarray(state["energy"], float),
+                    "gap_eV": np.asarray(state["gap"], float),
+                    "note": "touching points before chirality; weyl_nodes.json replaces this file",
+                },
+            )
+
+        # Each pair gets an equal share of what is left, so the first cannot starve the rest.
+        left = started + budget - time.time()
+        deadline = time.time() + left / (len(chosen) - position) if budget else None
+        try:
+            results.append(
+                weyl_points(
+                    context.model,
+                    occupied_bands=n_occ,
+                    execution=execution,
+                    deadline=deadline,
+                    log=context.log,
+                    checkpoint=checkpoint,
+                    **options,
+                )
+            )
+        except TimeoutError as error:
+            if results:
+                occupation.setdefault("timed_out", []).append(n_occ)
+                continue
+            raise RunnerError(
+                ERR_TIME_BUDGET, f"{error} ({budget:.0f} s); a coarser weyl_mesh_spacing_invA finishes sooner"
+            ) from None
+        except np.linalg.LinAlgError as error:
+            raise RunnerError(ERR_NUMERICAL, f"the node search failed: {error}") from error
+        except ValueError as error:
+            raise RunnerError(ERR_BAD_PARAMS, f"the node search refused its settings: {error}") from error
+    nodes: list[dict[str, Any]] = []
+    orbits: list[dict[str, Any]] = []
+    pairs = []
+    for result in results:
+        meta = result.metadata
+        pair = meta["band_pair"]
+        mine = node_records(result)
+        for node in mine:
+            node.update(index=len(nodes), band_pair=pair, orbit=node["orbit"] + len(orbits))
+            nodes.append(node)
+        counted = [n for n in mine if n["class"] in ("weyl", "higher_order")]
+        energies = [n["energy_eV"] for n in counted]
+        pairs.append(
             {
-                "stage": state["stage"],
-                "band_pair": state["band_pair"],
-                "k_frac": np.asarray(state["kpoints"], float),
-                "k_cart_invA": np.asarray(state["kpoints_cartesian"], float),
-                "energy_eV": np.asarray(state["energy"], float),
-                "gap_eV": np.asarray(state["gap"], float),
-                "note": "touching points before chirality; weyl_nodes.json replaces this file",
-            },
+                "band_pair": pair,
+                "status": meta["status"],
+                "reasons": meta["reasons"],
+                "n_nodes": len(counted),
+                "counts": meta["counts"],
+                "net_chirality": meta["net_chirality"],
+                "net_chirality_scope": meta["net_chirality_scope"],
+                "n_type_ii": sum(1 for n in counted if n["type"] == "II"),
+                "energy_range_eV": [min(energies), max(energies)] if energies else None,
+                "mesh": meta["mesh"],
+                "mesh_levels": meta["mesh_levels"],
+                "mesh_converged": meta["mesh_converged"],
+                "seeds": meta["seeds"],
+                "offset_new": meta["offset_new"],
+                "operations_kept": meta["operations_kept"],
+                "missing_images": meta["missing_images"],
+                "sym_tol_used_eV": meta["sym_tol_used_eV"],
+                "pair_gap_median_eV": meta["pair_gap_median_eV"],
+                "skipped_stages": meta["skipped_stages"],
+                "smallest_avoided_gap_eV": min((a["gap_eV"] for a in meta["avoided"]), default=None),
+                "timings": meta["timings"],
+            }
         )
-
-    try:
-        result = weyl_points(
-            context.model,
-            occupied_bands=n_occ,
-            execution=execution,
-            deadline=started + budget if budget else None,
-            log=context.log,
-            checkpoint=checkpoint,
-            **options,
-        )
-    except TimeoutError as error:
-        raise RunnerError(
-            ERR_TIME_BUDGET, f"{error} ({budget:.0f} s); a coarser weyl_mesh_spacing_invA finishes sooner"
-        ) from None
-    except np.linalg.LinAlgError as error:
-        raise RunnerError(ERR_NUMERICAL, f"the node search failed: {error}") from error
-    except ValueError as error:
-        raise RunnerError(ERR_BAD_PARAMS, f"the node search refused its settings: {error}") from error
-    nodes = node_records(result)
-    meta = result.metadata
-    cnp = meta["charge_neutral"]
+        orbits += [
+            {**orbit, "orbit": orbit["orbit"] + len(orbits), "band_pair": pair} for orbit in meta["orbits"]
+        ]
+    first = results[0].metadata
+    several = len(results) > 1
     counted = [n for n in nodes if n["class"] in ("weyl", "higher_order")]
     energies = [n["energy_eV"] for n in counted]
+    reasons = [
+        f"bands {p['band_pair'][0]}/{p['band_pair'][1]}: {reason}" if several else reason
+        for p in pairs
+        for reason in p["reasons"]
+    ]
+    for n_occ in occupation.get("timed_out", []):
+        reasons.append(
+            f"bands {n_occ}/{n_occ + 1}: the time budget ended before any touching point was known"
+        )
+    if occupation.get("not_searched"):
+        reasons.append(
+            f"{len(occupation['not_searched'])} more pairs lie in the range and were not searched (weyl_max_pairs)"
+        )
     block.update(
         applicable=True,
-        status=meta["status"],
-        reasons=meta["reasons"],
-        exhaustive=meta["exhaustive"],
-        band_pair=meta["band_pair"],
+        status="complete" if not reasons else "incomplete",
+        reasons=reasons,
+        exhaustive=False,
+        band_pair=first["band_pair"],
+        pairs=pairs,
         n_nodes=len(counted),
-        counts=meta["counts"],
-        net_chirality=meta["net_chirality"],
-        net_chirality_scope=meta["net_chirality_scope"],
+        counts={name: sum(p["counts"][name] for p in pairs) for name in first["counts"]},
+        net_chirality=sum(p["net_chirality"] for p in pairs),
+        net_chirality_scope="pairs" if several else first["net_chirality_scope"],
         chirality_from_local_model=sum(1 for n in nodes if n["chirality_source"] == "local_model"),
-        skipped_stages=meta["skipped_stages"],
-        sym_tol_used_eV=meta["sym_tol_used_eV"],
-        pair_gap_median_eV=meta["pair_gap_median_eV"],
-        n_type_ii=sum(1 for n in counted if n["type"] == "II"),
+        skipped_stages=sorted({stage for p in pairs for stage in p["skipped_stages"]}),
+        sym_tol_used_eV=first["sym_tol_used_eV"],
+        pair_gap_median_eV=first["pair_gap_median_eV"],
+        n_type_ii=sum(p["n_type_ii"] for p in pairs),
         energy_range_eV=[min(energies), max(energies)] if energies else None,
-        fermi_energy_eV=meta["fermi_energy_eV"],
-        charge_neutral=cnp,
-        orbits=meta["orbits"],
-        nodal_lines=meta["nodal_lines"],
-        mesh=meta["mesh"],
-        seeds=meta["seeds"],
-        offset_new=meta["offset_new"],
-        operations=len(meta["operations"]),
-        operations_kept=meta["operations_kept"],
-        missing_images=meta["missing_images"],
-        settings={**options, "energy_window": meta["energy_window_eV"]},
-        timings=meta["timings"],
-        chirality_convention=meta["chirality_convention"],
+        fermi_energy_eV=first["fermi_energy_eV"],
+        charge_neutral=first["charge_neutral"],
+        orbits=orbits,
+        nodal_lines=[line for r in results for line in r.metadata["nodal_lines"]],
+        mesh=first["mesh"],
+        mesh_levels=first["mesh_levels"],
+        mesh_converged=all(p["mesh_converged"] for p in pairs),
+        seeds=first["seeds"],
+        offset_new=sum(p["offset_new"] for p in pairs),
+        operations=len(first["operations"]),
+        operations_kept=first["operations_kept"],
+        missing_images=sum(p["missing_images"] for p in pairs),
+        settings={**options, "energy_window": first["energy_window_eV"]},
+        timings=first["timings"],
+        chirality_convention=first["chirality_convention"],
         seconds=time.time() - started,
     )
     write_json_atomic(
         context.workspace / NODES_FILE,
         {
             "nodes": nodes,
+            "pairs": [p["band_pair"] for p in pairs],
             "reciprocal_vectors_invA": np.asarray(context.model.g_vec, float),
             "lattice_vectors_A": np.asarray(context.model.lattice, float),
-            "operations": meta["operations"],
-            "avoided": meta["avoided"],
+            "operations": first["operations"],
+            "avoided": [
+                {**a, "band_pair": r.metadata["band_pair"]} for r in results for a in r.metadata["avoided"]
+            ],
             "conventions": {
                 "k_frac": "reduced coordinates of the model's reciprocal vectors, centred in [-1/2, 1/2)",
                 "k_cart_invA": "Cartesian, the image closest to Gamma (2 pi included)",
                 "energy_eV": "relative to the step's E_F",
                 "energy_cnp_eV": "relative to the model's charge-neutral level on the scan mesh",
-                "chirality": meta["chirality_convention"],
+                "band_pair": "the node is a touching of bands N and N+1; its chirality is the flux of bands 1..N",
+                "chirality": first["chirality_convention"],
                 "chirality_source": "flux: the integer surface flux; local_model: sign det J of the "
                 "two-band model at the node (no flux was had); none: undetermined",
                 "type": "II when |J^-T t| > 1 (the cone tips over), I otherwise",
@@ -204,8 +326,8 @@ def run_weyl(context: WannierStepContext) -> None:
     record.add_output(NODES_FILE, "Weyl points (data)", "data")
     plot_nodes(context, nodes)
     context.log(
-        f"Weyl points: {len(counted)} nodes in pair {meta['band_pair']}, net chirality "
-        f"{meta['net_chirality']}, {meta['counts']['nodal_line']} nodal-line points, {meta['status']}"
+        f"Weyl points: {len(counted)} nodes in {len(pairs)} band pair(s) "
+        f"{[p['band_pair'] for p in pairs]}, net chirality {block['net_chirality']}, {block['status']}"
     )
 
 
@@ -318,7 +440,7 @@ def plot_nodes(context: WannierStepContext, nodes: list[dict[str, Any]]) -> None
             list(legend.values()), list(legend), loc="outside lower center", ncols=len(legend), fontsize=8
         )
         figure.suptitle(
-            f"{len(nodes)} nodes of the band pair, projected (larger markers: |chirality| > 1)", fontsize=10
+            f"{len(nodes)} touching points, projected (larger markers: |chirality| > 1)", fontsize=10
         )
         save_figure(context.record, figure, "weyl_nodes_bz.png", "Weyl points in the Brillouin zone")
     except Exception as error:  # a plot never fails a run

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from tight_binding_models import qwz
 from wannier90_files import Wannier90Job
-from weyl_models import two_node
+from weyl_models import stacked, two_node
 
 from queer.compat.generator.pythtb_params import translate_pythtb
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
@@ -105,6 +105,55 @@ def test_the_pair_comes_from_the_electron_count(tmp_path):
     assert occupation["source"] == "electron_count" and occupation["n_occ"] == 1
     assert occupation["electron_count"]["verified"] is True
     assert document["weyl"]["n_nodes"] == 2
+
+
+def test_a_fermi_range_searches_every_pair_inside_it(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)))
+    code, document = run_step(tmp_path, weyl_fermi_range_eV=0.35)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    occupation = block["occupation"]
+    assert occupation["source"] == "fermi_range" and occupation["searched"] == [2, 1, 3]
+    assert occupation["not_searched"] == []
+    assert [pair["band_pair"] for pair in block["pairs"]] == [[2, 3], [1, 2], [3, 4]]
+    assert [pair["n_nodes"] for pair in block["pairs"]] == [0, 2, 2]
+    assert block["pairs"][0]["smallest_avoided_gap_eV"] > 0.25
+    assert block["n_nodes"] == 4 and block["net_chirality_scope"] == "pairs"
+    assert block["settings"]["energy_window"] == [-0.35, 0.35]
+    assert block["status"] == "complete", block["reasons"]
+    data = json.loads((tmp_path / "Out" / "weyl_nodes.json").read_text())
+    assert data["pairs"] == [[2, 3], [1, 2], [3, 4]]
+    assert sorted(node["band_pair"][0] for node in data["nodes"]) == [1, 1, 3, 3]
+    assert [node["index"] for node in data["nodes"]] == [0, 1, 2, 3]
+    assert len({node["orbit"] for node in data["nodes"]}) == len(block["orbits"])
+    np.testing.assert_allclose(
+        sorted(node["energy_eV"] for node in data["nodes"]), [-0.3, -0.3, 0.3, 0.3], atol=1e-8
+    )
+
+
+def test_a_fermi_range_is_capped_and_says_what_it_left_out(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)))
+    code, document = run_step(tmp_path, weyl_fermi_range_eV=0.35, weyl_max_pairs=2)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    assert block["occupation"]["searched"] == [2, 1] and block["occupation"]["not_searched"] == [3]
+    assert block["status"] == "incomplete" and any("weyl_max_pairs" in r for r in block["reasons"])
+
+
+def test_a_fermi_range_without_bands_does_not_apply(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)))
+    code, document = run_step(tmp_path, weyl_fermi_range_eV=0.1)
+    assert code == EXIT_OK
+    assert document["weyl"]["applicable"] is False and "weyl_fermi_range_eV" in document["weyl"]["reason"]
+
+
+def test_a_named_pair_wins_over_the_fermi_range(tmp_path):
+    stage(tmp_path, stacked(two_node(scale=0.03), (-0.3, 0.3)))
+    code, document = run_step(tmp_path, occupied_bands=3, weyl_fermi_range_eV=0.35)
+    assert code == EXIT_OK, document.get("error")
+    block = document["weyl"]
+    assert block["occupation"] == {"n_occ": 3, "source": "occupied_bands"}
+    assert [pair["band_pair"] for pair in block["pairs"]] == [[3, 4]] and block["n_nodes"] == 2
 
 
 def test_without_a_count_the_step_does_not_apply(tmp_path):

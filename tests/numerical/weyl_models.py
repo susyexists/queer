@@ -156,3 +156,16 @@ def embedded(model, seed=3, below=2, above=2, coupling=0.05):
     keys = list(table)
     hopping = [basis.conj().T @ table[key] @ basis for key in keys]
     return WannierModel(np.array(keys), np.array(hopping), lattice=np.eye(3))
+
+
+def stacked(model, shifts):
+    """Copies of ``model`` side by side, the i-th moved by ``shifts[i]`` eV: one band pair per copy."""
+    size = model.hopping_matrices.shape[1]
+    table = []
+    for translation, hopping in zip(model.translations, model.hopping_matrices, strict=True):
+        block = np.zeros((size * len(shifts),) * 2, complex)
+        for i, shift in enumerate(shifts):
+            part = slice(i * size, (i + 1) * size)
+            block[part, part] = hopping + (shift * np.eye(size) if not np.any(translation) else 0)
+        table.append(block)
+    return WannierModel(np.asarray(model.translations), np.array(table), lattice=np.eye(3))

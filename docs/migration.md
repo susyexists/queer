@@ -1,5 +1,27 @@
 # Migration notes
 
+## QUEER 1.8.3 Weyl band pairs from a Fermi range, mesh refined until converged
+
+`weyl_points` and `QUEER_WEYL` keep their settings and defaults; three settings are new.
+
+- `weyl_fermi_range_eV` (unset by default) searches every band pair whose two bands both
+  come within the range of E_F on the scan mesh, the pair the Fermi level cuts first, at most
+  `weyl_max_pairs` (8); the nodes kept lie within the range unless
+  `weyl_energy_window_eV` is set. `occupied_bands` still names one pair and wins.
+  Unset or 0, the pair is the one at the charge-neutral filling, as before.
+- The block gains `pairs` (one summary per pair searched); `n_nodes`, `counts` and
+  `net_chirality` sum over them, and `band_pair` is the first pair. Each node of
+  `Out/weyl_nodes.json` carries its `band_pair`; `index` and `orbit` are unique across
+  pairs.
+- When the offset pass finds a node the primary mesh missed, the scan repeats on a mesh
+  halved up to `mesh_refinements` (`weyl_mesh_refinements`, default 2) times. The search
+  is `complete` when the last pass adds no node, where 1.8.2 reported `incomplete` as
+  soon as the offset pass added one. `mesh_levels` and `mesh_converged` record it.
+  A finer mesh that finds no fewer new points than the pass before ends the refinement:
+  touching points that are not isolated do not converge, and their symmetry images are
+  not searched.
+- `pairs_near_fermi(model, fermi_range=...)` is public in `queer.observables`.
+
 ## QUEER 1.8.2 Landau-Zener valleys and windows from the model
 
 `QUEER_LZ_HALL` keeps its settings; its automatic layout changes, so results change.
