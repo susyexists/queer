@@ -657,9 +657,9 @@ output_units = "J and t: eV*angstrom; q: inverse angstrom"
 assumptions = ["P holds the eigenvectors of bands N and N+1 at k", "A step is accepted only when the gap E_(N+1) - E_N decreases"]
 conventions = ["sigma components of a 2x2 block h are d_x = Re h_01, d_y = -Im h_01, d_z = (h_00 - h_11)/2; a U(2) change of P rotates them in SO(3), so sign det J is gauge invariant"]
 canonical = "queer.physics.nodes:linearize"
-specialized_backends = ["queer.physics.nodes:newton_steps", "queer.physics.nodes:type_ii_ratio"]
+specialized_backends = ["queer.physics.packed:project_pair", "queer.physics.packed:pair_states", "queer.physics.nodes:newton_steps", "queer.physics.nodes:type_ii_ratio"]
 source_references = ["docs/scientific_conventions.md#electronic-surface-unfolding-and-transport-observables", "https://doi.org/10.1103/PhysRevB.92.085138"]
-independent_tests = ["tests/numerical/test_weyl_points.py::test_two_nodes_at_their_analytic_positions_with_opposite_chirality", "tests/numerical/test_weyl_points.py::test_tilt_ratio_classifies_type_ii"]
+independent_tests = ["tests/numerical/test_weyl_points.py::test_two_nodes_at_their_analytic_positions_with_opposite_chirality", "tests/numerical/test_weyl_points.py::test_tilt_ratio_classifies_type_ii", "tests/numerical/test_packed_table.py::test_the_pair_model_matches_the_dense_one"]
 
 [[equations]]
 id = "topology.cube_flux_chirality"

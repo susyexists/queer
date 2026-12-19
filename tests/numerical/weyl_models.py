@@ -135,6 +135,23 @@ def gapped():
     return t.model()
 
 
+def roughened(model, seed=102, size=0.03):
+    """``model`` with random Hermitian hopping of ``size`` eV added.
+
+    On a symmetric model a coarse mesh point can sit exactly between two nodes, and
+    rounding then picks the one its seed reaches; this model has no such ties.
+    """
+    rng = np.random.default_rng(seed)
+    hopping = np.array(model.hopping_matrices)
+    index = {tuple(r): i for i, r in enumerate(np.asarray(model.translations).tolist())}
+    for r, i in index.items():
+        j = index[tuple(-x for x in r)]
+        if i <= j:
+            hopping[i] += size * (rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2)))
+            hopping[j] = hopping[i].conj().T if i != j else (hopping[i] + hopping[i].conj().T) / 2
+    return WannierModel(model.translations, hopping, lattice=np.eye(3))
+
+
 def embedded(model, seed=3, below=2, above=2, coupling=0.05):
     """``model`` between spectator bands at -6.. and +6.. eV, weakly coupled, in a random basis."""
     rng = np.random.default_rng(seed)
@@ -159,13 +176,17 @@ def embedded(model, seed=3, below=2, above=2, coupling=0.05):
 
 
 def stacked(model, shifts):
-    """Copies of ``model`` side by side, the i-th moved by ``shifts[i]`` eV: one band pair per copy."""
-    size = model.hopping_matrices.shape[1]
-    table = []
-    for translation, hopping in zip(model.translations, model.hopping_matrices, strict=True):
-        block = np.zeros((size * len(shifts),) * 2, complex)
-        for i, shift in enumerate(shifts):
-            part = slice(i * size, (i + 1) * size)
-            block[part, part] = hopping + (shift * np.eye(size) if not np.any(translation) else 0)
-        table.append(block)
-    return WannierModel(np.asarray(model.translations), np.array(table), lattice=np.eye(3))
+    """Models side by side, the i-th moved by ``shifts[i]`` eV: one band pair per copy.
+
+    ``model`` is one model for every copy, or a list of them on the same translations.
+    """
+    models = list(model) if isinstance(model, (list, tuple)) else [model] * len(shifts)
+    translations = np.asarray(models[0].translations)
+    size = models[0].hopping_matrices.shape[1]
+    table = np.zeros((len(translations), size * len(shifts), size * len(shifts)), complex)
+    for i, (part, shift) in enumerate(zip(models, shifts, strict=True)):
+        place = slice(i * size, (i + 1) * size)
+        np.testing.assert_array_equal(part.translations, translations)
+        table[:, place, place] = part.hopping_matrices
+        table[~translations.any(axis=1), place, place] += shift * np.eye(size)
+    return WannierModel(translations, table, lattice=np.eye(3))

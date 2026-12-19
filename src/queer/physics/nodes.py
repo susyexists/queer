@@ -1,9 +1,9 @@
 """Band-touching nodes of an orthogonal tight-binding table.
 
-Pure NumPy kernels for :func:`queer.observables.nodes.weyl_points`: Bloch
-operators and their Cartesian derivatives, the two-band linearisation that a
-Gauss-Newton step solves, the lattice-surface (Fukui-Hatsugai-Suzuki) Berry
-flux through a closed cube, and the point group of a lattice.
+Pure NumPy kernels for :func:`queer.observables.nodes.weyl_points`: the two-band
+linearisation that a Gauss-Newton step solves, the lattice-surface (Fukui-Hatsugai-
+Suzuki) Berry flux through a closed cube, and the point group of a lattice. The
+Fourier sums are in :mod:`queer.physics.packed`.
 
 The table is H(k) = sum_R exp(2 pi i k.R) H(R) with integer ``translations``
 (NR,3) and ``hopping`` (NR,NB,NB); k-points are fractional rows and Cartesian
@@ -49,87 +49,37 @@ def bloch_hamiltonians(translations: np.ndarray, hopping: np.ndarray, points: np
     return matrices
 
 
-def bloch_derivatives(
-    translations: np.ndarray, hopping: np.ndarray, lattice: np.ndarray, points: np.ndarray
-) -> np.ndarray:
-    """Cartesian dH/dk_a (Nk,3,NB,NB) in eV*Angstrom, Hermitian."""
-    points = np.asarray(points, float).reshape(-1, 3)
-    vectors = np.asarray(translations, float) @ np.asarray(lattice, float)
-    phase = np.exp(2j * np.pi * (points @ np.asarray(translations, float).T))
-    flat = np.asarray(hopping).reshape(len(vectors), -1)
-    nb = hopping.shape[1]
-    # One product for the three axes: every product streams the whole table, and that
-    # stream, not the arithmetic, is what a batch of a few points waits for.
-    weights = phase[:, None, :] * (1j * vectors.T)[None, :, :]
-    out = (weights.reshape(-1, len(vectors)) @ flat).reshape(len(points), 3, nb, nb)
-    return 0.5 * (out + out.conj().swapaxes(-1, -2))
-
-
-def pair_scan(
-    translations: np.ndarray, hopping: np.ndarray, points: np.ndarray, lower: int, window: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
-    """Gap E_(lower+1) - E_lower and its midpoint at ``points``, with the bands around it.
-
-    Returns ``(gap, mid, bands, below_max, above_min)``: ``bands`` (Nk, w) holds
-    the bands lo..hi-1 around the pair (``window_bands``), ``below_max`` the
-    highest energy of band lo-1 and ``above_min`` the lowest of band hi (+-inf
-    when absent): the charge-neutral level is counted from ``bands`` only while
-    it lies between the two.
-    """
-    values = np.linalg.eigvalsh(bloch_hamiltonians(translations, hopping, points))
-    lo, hi = window_bands(values.shape[1], lower, window)
-    below = float(values[:, lo - 1].max()) if lo > 0 else -np.inf
-    above = float(values[:, hi].min()) if hi < values.shape[1] else np.inf
-    gap = values[:, lower + 1] - values[:, lower]
-    mid = 0.5 * (values[:, lower + 1] + values[:, lower])
-    return gap, mid, values[:, lo:hi], below, above
-
-
 def window_bands(n_bands: int, lower: int, window: int) -> tuple[int, int]:
     """The band range [lo, hi) of ``window`` bands on each side of the pair's middle."""
     return max(0, lower + 1 - window), min(n_bands, lower + 1 + window)
 
 
-def linearize(
-    energies: np.ndarray, vectors: np.ndarray, derivatives: np.ndarray, lower: int
-) -> Linearization:
-    """The pair (``lower``, ``lower + 1``)'s two-band model from eigenpairs and dH.
+def linearize(energies: np.ndarray, projected: np.ndarray) -> Linearization:
+    """The pair's two-band model from its energies and the projected velocity.
 
-    ``energies`` (M,NB) ascending, ``vectors`` (M,NB,NB) columns, ``derivatives``
-    (M,3,NB,NB). The 2x2 projection of dH on the pair is h_a = t_a 1 + J[:, a].sigma;
-    its Pauli components are gauge covariant (a U(2) basis change rotates them by
-    SO(3)), so sign det J and |J^-T t| are gauge invariant.
+    ``energies`` (M,4) are E_(n-1), E_n, E_(n+1), E_(n+2), infinite where the model has
+    no such band; ``projected`` (M,3,2,2) is P^dagger dH/dk_a P on the pair's states.
+    The projection is h_a = t_a 1 + J[:, a].sigma; its Pauli components are gauge
+    covariant (a U(2) basis change rotates them by SO(3)), so sign det J and |J^-T t|
+    are gauge invariant.
     """
-    pair = vectors[:, :, lower : lower + 2]
-    v = np.einsum("mia,mxij,mjb->mxab", pair.conj(), derivatives, pair, optimize=True)
+    v = projected
     jacobian = np.empty((len(v), 3, 3))
     jacobian[:, 0, :] = v[:, :, 0, 1].real
     jacobian[:, 1, :] = -v[:, :, 0, 1].imag
     jacobian[:, 2, :] = 0.5 * (v[:, :, 0, 0].real - v[:, :, 1, 1].real)
-    tilt = 0.5 * (v[:, :, 0, 0].real + v[:, :, 1, 1].real)
+    gap = energies[:, 2] - energies[:, 1]
     d0 = np.zeros((len(v), 3))
-    d0[:, 2] = 0.5 * (energies[:, lower] - energies[:, lower + 1])
-    nb = energies.shape[1]
-    below = energies[:, lower] - energies[:, lower - 1] if lower > 0 else np.full(len(v), np.inf)
-    above = energies[:, lower + 2] - energies[:, lower + 1] if lower + 2 < nb else np.full(len(v), np.inf)
+    d0[:, 2] = -0.5 * gap
     return Linearization(
         d0=d0,
         jacobian=jacobian,
-        tilt=tilt,
-        gap=energies[:, lower + 1] - energies[:, lower],
-        mid=0.5 * (energies[:, lower] + energies[:, lower + 1]),
-        below=below,
-        above=above,
+        tilt=0.5 * (v[:, :, 0, 0].real + v[:, :, 1, 1].real),
+        gap=gap,
+        mid=0.5 * (energies[:, 1] + energies[:, 2]),
+        below=energies[:, 1] - energies[:, 0],
+        above=energies[:, 3] - energies[:, 2],
     )
-
-
-def linearize_points(
-    translations: np.ndarray, hopping: np.ndarray, lattice: np.ndarray, points: np.ndarray, lower: int
-) -> Linearization:
-    """:func:`linearize` at fractional ``points`` of the table."""
-    energies, vectors = np.linalg.eigh(bloch_hamiltonians(translations, hopping, points))
-    derivatives = bloch_derivatives(translations, hopping, lattice, points)
-    return linearize(energies, vectors, derivatives, lower)
 
 
 def newton_steps(linear: Linearization, radius: np.ndarray, rcond: float = 1e-10) -> np.ndarray:
@@ -274,9 +224,9 @@ def edge_links(states: np.ndarray, edges: np.ndarray) -> tuple[np.ndarray, float
     """
     links = np.empty(len(edges), complex)
     smallest = np.inf
-    for start in range(0, len(edges), 4096):
-        block = edges[start : start + 4096]
-        overlap = np.einsum("eai,eaj->eij", states[block[:, 0]].conj(), states[block[:, 1]], optimize=True)
+    for start in range(0, len(edges), 64):
+        block = edges[start : start + 64]
+        overlap = states[block[:, 0]].conj().swapaxes(1, 2) @ states[block[:, 1]]
         sign, logdet = np.linalg.slogdet(overlap)
         links[start : start + len(block)] = sign
         smallest = min(smallest, float(np.exp(logdet).min(initial=np.inf)))
