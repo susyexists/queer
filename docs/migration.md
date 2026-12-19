@@ -1,5 +1,27 @@
 # Migration notes
 
+## QUEER 1.8.7 Weyl search: the same nodes, sooner
+
+`QUEER_WEYL` and `weyl_points` keep their settings, defaults and results; a large model
+finishes several times sooner.
+
+- The search reads the table once per batch of k-points. Each worker sums its own range
+  of matrix elements for the whole batch, then diagonalises its range of the points; it
+  used to read the whole table for its few points.
+- Every mesh is summed one axis after the other and scanned once for all band pairs. The
+  band selection's mesh is the first pair's scan.
+- The charge of a node always comes from all of bands 1..N. A surface finer than 12 cells
+  per edge used to take a block of the top occupied bands, checked for separation on the
+  surface only, when a large model's states did not fit in 512 MB.
+- `queer.observables.nodes.node_table(model, execution)` opens the workers and meshes that
+  several `weyl_points` and `pairs_near_fermi` calls can share through their new `table`
+  argument.
+- `queer.physics.nodes` loses `pair_scan`, `linearize_points` and `bloch_derivatives`
+  (`queer.physics.packed` replaces them), and `linearize` takes the pair's energies and
+  projected velocity.
+- The run log has one `evaluations` line per pair: the time, calls and k-points of each
+  kind of evaluation.
+
 ## QUEER 1.8.6 Weyl range from a gapped model's band edges
 
 `QUEER_WEYL` keeps its settings; two defaults change. A run with no pair named may

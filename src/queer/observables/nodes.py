@@ -29,10 +29,9 @@ comes from the model's own data:
    completion) and group the nodes into orbits. Chiralities of images are
    computed, never inferred: a k-map does not say whether an operation is
    unitary or antiunitary.
-4. **Chirality.** The Berry flux of the occupied manifold (bands 1..N, or the
-   block of top occupied bands isolated on the surface when the full set does
-   not fit in memory) through a cube around the node, from Fukui-Hatsugai-
-   Suzuki link variables: an integer by construction. The surface is the cube
+4. **Chirality.** The Berry flux of the occupied manifold, all of bands 1..N,
+   through a cube around the node, from Fukui-Hatsugai-Suzuki link variables: an
+   integer by construction. The surface is the cube
    in the node's own metric, q = r V diag(s_min / s) V^T v for J = U S V^T, so
    a cone opens the same gap 2 r s_min on every face however anisotropic it
    is; r is at most 0.4 x the distance to the nearest other node. Face meshes
@@ -64,27 +63,24 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any
 
 import numpy as np
 
-from ..execution import ExecutionOptions, execution_session
+from ..execution import ExecutionOptions
 from ..physics import nodes as kernels
-from ._sampling import kmesh
+from ._node_table import SCAN_WINDOW, NodeTable
 from .result import ObservableResult
 
 CLASSES = ("weyl", "higher_order", "zero_charge", "nodal_line", "unresolved")
 FLUX_LEVELS = (6, 12, 24, 48)
-SCAN_WINDOW = 2
 ORIGINS = ("primary", "offset", "symmetry", "refined")
 SYMMETRY_SAMPLES = 64
 NEWTON_ITERATIONS = 80
 K_TOLERANCE = 1e-9
 DEDUPE_INV_A = 1e-6
 FALLBACK_SEEDS = 64
-STATE_BYTES_LIMIT = 512 * 1024**2
-# A batch below this many (k-points x bands^3) is diagonalised in the caller: a pool costs more.
-INLINE_WORK = 1e8
 SOURCES = ("none", "flux", "local_model")
 SHRINKS = 8
 # The surface gap a linear cone would show, and the share of it that must be there.
@@ -101,83 +97,6 @@ RANK_SHARE = 1e-3
 COMPASS_ITERATIONS = 200
 COMPASS_STEP_MIN = 1e-8
 SUBMESH_POINT_LIMIT = 4_000_000
-
-
-class _Table:
-    """The model's table and the bounded parallel evaluation of its band pair."""
-
-    def __init__(self, model, execution: ExecutionOptions | None):
-        for name in ("translations", "hopping_matrices", "lattice", "g_vec"):
-            if getattr(model, name, None) is None:
-                raise ValueError(f"weyl_points needs a tight-binding table with {name}")
-        self.translations = np.asarray(model.translations)
-        self.hopping = np.asarray(model.hopping_matrices)
-        self.lattice = np.asarray(model.lattice, float)
-        self.reciprocal = np.asarray(model.g_vec, float)
-        self.inverse = np.linalg.inv(self.reciprocal)
-        self.fermi = float(model.fermi_energy)
-        self.nbnd = int(self.hopping.shape[1])
-        self.options = (execution or getattr(model, "execution", None) or ExecutionOptions()).resolved()
-
-    def _chunks(self, points: np.ndarray, matrices_per_k: int) -> list[np.ndarray]:
-        per_k = 16 * self.nbnd**2 * matrices_per_k + 32 * len(self.translations)
-        size = self.options.bounded_batch_size(per_k)
-        if self.options.workers > 1 and len(points) * self.nbnd**3 > INLINE_WORK:
-            size = min(size, max(1, math.ceil(len(points) / self.options.workers)))
-        return [points[start : start + size] for start in range(0, len(points), size)]
-
-    def _map(self, function: Callable, points: np.ndarray, matrices_per_k: int, *extra) -> list:
-        chunks = self._chunks(np.asarray(points, float).reshape(-1, 3), matrices_per_k)
-        tasks = [(self.translations, self.hopping, chunk, *extra) for chunk in chunks]
-        if self.options.workers == 1 or len(tasks) <= 1:
-            from threadpoolctl import threadpool_limits
-
-            with threadpool_limits(limits=self.options.native_threads):
-                return [function(*task) for task in tasks]
-        from joblib import delayed
-
-        with execution_session(self.options) as session:
-            return list(session.parallel()(delayed(function)(*task) for task in tasks))
-
-    def scan(self, points: np.ndarray, lower: int, window: int = SCAN_WINDOW):
-        """``(gap, mid, bands, below_max, above_min)`` over ``points`` (see :func:`pair_scan`)."""
-        if not len(points):
-            empty = np.empty(0)
-            return empty, empty, np.empty((0, 2 * window)), -np.inf, np.inf
-        parts = self._map(kernels.pair_scan, points, 3, lower, window)
-        return (
-            np.concatenate([p[0] for p in parts]),
-            np.concatenate([p[1] for p in parts]),
-            np.concatenate([p[2] for p in parts]),
-            max(p[3] for p in parts),
-            min(p[4] for p in parts),
-        )
-
-    def linearize(self, points: np.ndarray, lower: int) -> kernels.Linearization:
-        parts = self._map(_linearize_task, points, 6, self.lattice, lower)
-        return kernels.Linearization(
-            *(np.concatenate([getattr(p, f) for p in parts]) for f in parts[0]._fields)
-        )
-
-    def states(self, points: np.ndarray, block: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-        """Every band energy and the eigenvectors of bands ``block`` at ``points``."""
-        parts = self._map(_states_task, points, 3, block)
-        return np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
-
-    def cartesian(self, fractional: np.ndarray) -> np.ndarray:
-        return np.asarray(fractional, float) @ self.reciprocal
-
-    def fractional(self, cartesian: np.ndarray) -> np.ndarray:
-        return np.asarray(cartesian, float) @ self.inverse
-
-
-def _linearize_task(translations, hopping, points, lattice, lower):
-    return kernels.linearize_points(translations, hopping, lattice, points, lower)
-
-
-def _states_task(translations, hopping, points, block):
-    energies, vectors = np.linalg.eigh(kernels.bloch_hamiltonians(translations, hopping, points))
-    return energies, vectors[:, :, block[0] : block[1]]
 
 
 def _expired(deadline: float | None) -> bool:
@@ -207,6 +126,7 @@ def weyl_points(
     deadline: float | None = None,
     log: Callable[[str], None] | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    table: NodeTable | None = None,
 ) -> ObservableResult:
     """Nodes of the band pair (``occupied_bands``, ``occupied_bands`` + 1) of a 3D table model.
 
@@ -219,14 +139,13 @@ def weyl_points(
     ``deadline`` (epoch seconds) raises :class:`TimeoutError` while no touching
     point is known; after that the remaining stages are skipped and the result
     says so. ``checkpoint`` receives the touching points as soon as they are
-    refined, before any chirality.
+    refined, before any chirality. ``table``, an open :func:`node_table` of ``model``,
+    lets the searches of several pairs share their workers and meshes.
     See the module docstring for the method and the result's metadata.
     """
-    table = _Table(model, execution)
-    # One pool for the whole search: every batch below reuses it and its copy of the table.
-    with execution_session(table.options):
+    with _opened(table, model, execution) as shared:
         return _search(
-            table,
+            shared,
             occupied_bands,
             mesh_spacing,
             gap_tol,
@@ -244,6 +163,16 @@ def weyl_points(
         )
 
 
+def node_table(model, execution: ExecutionOptions | None = None) -> NodeTable:
+    """The evaluation of ``model`` that several searches can share: use it in a ``with`` block."""
+    return NodeTable(model, execution)
+
+
+def _opened(table: NodeTable | None, model, execution: ExecutionOptions | None):
+    """The caller's table, left open, or one of our own."""
+    return nullcontext(table) if table is not None else NodeTable(model, execution)
+
+
 def pairs_near_fermi(
     model,
     *,
@@ -251,6 +180,7 @@ def pairs_near_fermi(
     mesh_spacing: float = 0.03,
     occupied_bands: int | None = None,
     execution: ExecutionOptions | None = None,
+    table: NodeTable | None = None,
 ) -> dict[str, Any]:
     """The band pairs (N, N+1) that can touch within ``fermi_range`` (eV) of the Fermi energy.
 
@@ -272,12 +202,13 @@ def pairs_near_fermi(
         raise ValueError("fermi_range must be positive")
     if not math.isfinite(float(mesh_spacing)) or float(mesh_spacing) <= 0:
         raise ValueError("mesh_spacing must be positive")
-    table = _Table(model, execution)
-    if occupied_bands is not None and not 1 <= int(occupied_bands) < table.nbnd:
-        raise ValueError(f"occupied_bands must lie in [1, {table.nbnd - 1}]")
-    divisions = [max(2, math.ceil(float(np.linalg.norm(b)) / mesh_spacing)) for b in table.reciprocal]
-    with execution_session(table.options):
-        bands = table.scan(kmesh(divisions), 0, window=table.nbnd)[2] - table.fermi
+    n_bands = int(np.shape(model.hopping_matrices)[1])
+    if occupied_bands is not None and not 1 <= int(occupied_bands) < n_bands:
+        raise ValueError(f"occupied_bands must lie in [1, {n_bands - 1}]")
+    with _opened(table, model, execution) as shared:
+        divisions = [max(2, math.ceil(float(np.linalg.norm(b)) / mesh_spacing)) for b in shared.reciprocal]
+        fermi = shared.fermi
+        bands = shared.mesh_bands(divisions, np.zeros(3), 0, n_bands) - fermi
     top, bottom = bands.max(axis=0), bands.min(axis=0)
     filling = float((bands < 0).sum(axis=1).mean())
     low, high = -float(fermi_range), float(fermi_range)
@@ -298,7 +229,7 @@ def pairs_near_fermi(
             reference = n_occ
             extra.update(anchor="band_edges", fermi_in_gap=bool(vbm <= 0.0 <= cbm))
     pairs = []
-    for lower in range(table.nbnd - 1):
+    for lower in range(n_bands - 1):
         if top[lower] < low or bottom[lower + 1] > high:
             continue
         gap = bands[:, lower + 1] - bands[:, lower]
@@ -315,7 +246,7 @@ def pairs_near_fermi(
     pairs.sort(key=lambda item: (abs(item["occupied_bands"] - reference), item["occupied_bands"]))
     return {
         "fermi_range_eV": float(fermi_range),
-        "fermi_energy_eV": table.fermi,
+        "fermi_energy_eV": fermi,
         "filling_at_fermi": filling,
         "window_eV": [low, high],
         **extra,
@@ -367,7 +298,7 @@ def _search(
     radius0 = float(np.linalg.norm(steps, axis=1).max())
     window = None if energy_window is None else (float(energy_window[0]), float(energy_window[1]))
 
-    primary = _scan(table, divisions, lower, np.zeros(3))
+    primary = table.mesh(divisions, np.zeros(3), lower)
     seeds, seed_stats = _seeds(table, primary, divisions, steps, lower, refine_factor, max_seeds, window)
     cnp = _charge_neutral(primary, n_occ, table)
     timings["scan_s"] = time.time() - started
@@ -393,7 +324,7 @@ def _search(
     if offset_pass and _expired(deadline):
         skipped.append("the offset pass")
     elif offset_pass:
-        shifted = _scan(table, divisions, lower, np.full(3, 0.5))
+        shifted = table.mesh(divisions, np.full(3, 0.5), lower)
         extra, offset_stats = _seeds(
             table, shifted, divisions, steps, lower, refine_factor, max_seeds, window
         )
@@ -416,7 +347,7 @@ def _search(
                 break
             finer = [d * 2**level for d in divisions]
             finer_steps = steps / 2**level
-            scan = _scan(table, finer, lower, np.zeros(3))
+            scan = table.mesh(finer, np.zeros(3), lower)
             extra, stats = _seeds(table, scan, finer, finer_steps, lower, refine_factor, max_seeds, window)
             reach = float(np.linalg.norm(finer_steps, axis=1).max())
             found, more_avoided = _converge(table, extra, lower, reach, gap_tol, window)
@@ -460,6 +391,7 @@ def _search(
     centre = 0.0 if window is None else 0.5 * (window[0] + window[1])
     records = _characterize(table, nodes, n_occ, gap_tol, chirality_radius, radius0, deadline, centre)
     say(f"chirality: {sum(1 for r in records if r['source'] == 'flux')} of {len(records)} from the flux")
+    say(f"evaluations: {table.take_spent()}")
     point = np.asarray([r["class"] != "nodal_line" for r in records], bool)
     orbits, missing = _orbits(table, nodes, kept, point)
     offset_new = sum(1 for o, p in zip(origin, point, strict=True) if o == "offset" and p)
@@ -531,19 +463,6 @@ def _validated(table, occupied, spacing, gap_tol, sym_tol, refine, max_seeds, ra
 # ---------------------------------------------------------------- scan and seeds
 
 
-def _scan(table: _Table, divisions, lower: int, offset: np.ndarray) -> dict[str, Any]:
-    points = kmesh(divisions) + offset / np.asarray(divisions, float)
-    gap, mid, bands, below, above = table.scan(points, lower)
-    return {
-        "points": points,
-        "gap": gap.reshape(divisions),
-        "mid": mid,
-        "bands": bands,
-        "below": below,
-        "above": above,
-    }
-
-
 def _in_window(window, energy: float, slack: float = 0.0) -> bool:
     return window is None or window[0] - slack <= energy <= window[1] + slack
 
@@ -585,11 +504,8 @@ def _submesh_seeds(table, centres, divisions, lower, refine) -> np.ndarray:
     axis = np.arange(-refine, refine + 1) / refine
     offsets = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1).reshape(-1, 3)
     offsets = offsets / np.asarray(divisions, float)
-    per = len(offsets)
-    keep = max(1, SUBMESH_POINT_LIMIT // per)
-    centres = centres[:keep]
-    points = (centres[:, None, :] + offsets[None, :, :]).reshape(-1, 3)
-    gap = table.scan(points, lower)[0].reshape(len(centres), *(2 * refine + 1,) * 3)
+    centres = centres[: max(1, SUBMESH_POINT_LIMIT // len(offsets))]
+    gap = table.submesh_gaps(centres, [axis / float(n) for n in divisions], lower)
     found = []
     for block, centre in zip(gap, centres, strict=True):
         for index in kernels.interior_minima(block):
@@ -597,7 +513,7 @@ def _submesh_seeds(table, centres, divisions, lower, refine) -> np.ndarray:
     return np.asarray(found).reshape(-1, 3)
 
 
-def _charge_neutral(scan, n_occ: int, table: _Table) -> dict[str, Any]:
+def _charge_neutral(scan, n_occ: int, table: NodeTable) -> dict[str, Any]:
     """The level that holds ``n_occ`` bands on average over the scan mesh, if the window brackets it."""
     bands = scan["bands"]
     lo, _ = kernels.window_bands(table.nbnd, n_occ - 1, SCAN_WINDOW)
@@ -613,7 +529,7 @@ def _charge_neutral(scan, n_occ: int, table: _Table) -> dict[str, Any]:
 # ------------------------------------------------------------------ refinement
 
 
-def _newton(table: _Table, starts: np.ndarray, lower: int, radius0: float, gap_tol: float):
+def _newton(table: NodeTable, starts: np.ndarray, lower: int, radius0: float, gap_tol: float):
     points = np.asarray(starts, float).reshape(-1, 3).copy()
     if not len(points):
         return points, None
@@ -644,7 +560,7 @@ def _newton(table: _Table, starts: np.ndarray, lower: int, radius0: float, gap_t
     return points, linear
 
 
-def _compass(table: _Table, starts: np.ndarray, lower: int, step: float) -> np.ndarray:
+def _compass(table: NodeTable, starts: np.ndarray, lower: int, step: float) -> np.ndarray:
     """Compass search on the gap from every start at once: one batch of stencils per iteration."""
     from ..compat.generator.occupation import stencil
 
@@ -700,7 +616,9 @@ def _converge(table, seeds, lower, radius0, gap_tol, window) -> tuple[np.ndarray
     return nodes, _distinct_avoided(table, avoided, FEATURE_SHARE * radius0)
 
 
-def _distinct_avoided(table: _Table, avoided: list[dict[str, Any]], feature: float) -> list[dict[str, Any]]:
+def _distinct_avoided(
+    table: NodeTable, avoided: list[dict[str, Any]], feature: float
+) -> list[dict[str, Any]]:
     """The ten lowest avoided minima, one per cluster of ``feature`` (Angstrom^-1)."""
     kept: list[dict[str, Any]] = []
     for item in sorted(avoided, key=lambda entry: entry["gap_eV"]):
@@ -715,7 +633,7 @@ def _distinct_avoided(table: _Table, avoided: list[dict[str, Any]], feature: flo
     return kept
 
 
-def _found(table: _Table, nodes: np.ndarray, lower: int, stage: str) -> dict[str, Any]:
+def _found(table: NodeTable, nodes: np.ndarray, lower: int, stage: str) -> dict[str, Any]:
     """The touching points known after ``stage``: what a checkpoint keeps before any chirality."""
     centred = np.asarray([_centred(k) for k in nodes]).reshape(-1, 3)
     state: dict[str, Any] = {"stage": stage, "kpoints": centred, "band_pair": [lower + 1, lower + 2]}
@@ -734,7 +652,7 @@ def _centred(fractional: np.ndarray) -> np.ndarray:
     return np.asarray(fractional, float) - np.floor(np.asarray(fractional, float) + 0.5)
 
 
-def _merge(table: _Table, nodes: np.ndarray, found: np.ndarray) -> tuple[np.ndarray, int]:
+def _merge(table: NodeTable, nodes: np.ndarray, found: np.ndarray) -> tuple[np.ndarray, int]:
     """``nodes`` with every point of ``found`` farther than the dedupe distance from all others."""
     merged = [np.asarray(p, float) for p in np.asarray(nodes).reshape(-1, 3)]
     added = 0
@@ -757,7 +675,7 @@ def _identity() -> list[dict[str, Any]]:
     return [{"rotation": np.eye(3).tolist(), "det": 1, "deviation_eV": 0.0}]
 
 
-def _symmetry(table: _Table, lower: int) -> tuple[list[dict[str, Any]], float]:
+def _symmetry(table: NodeTable, lower: int) -> tuple[list[dict[str, Any]], float]:
     """Lattice point-group operations with the spectrum's largest change under each (eV).
 
     Also the median pair gap at the samples: the scale an operation's change is judged against.
@@ -780,11 +698,11 @@ def _symmetry(table: _Table, lower: int) -> tuple[list[dict[str, Any]], float]:
     return operations, scale
 
 
-def _actions(table: _Table, operations) -> list[np.ndarray]:
+def _actions(table: NodeTable, operations) -> list[np.ndarray]:
     return [kernels.fractional_action(np.asarray(op["rotation"]), table.reciprocal) for op in operations]
 
 
-def _match_radius(table: _Table, nodes: np.ndarray) -> float:
+def _match_radius(table: NodeTable, nodes: np.ndarray) -> float:
     if len(nodes) < 2:
         return 1e-3
     distance = kernels.periodic_distance(nodes, nodes, table.reciprocal)
@@ -792,7 +710,7 @@ def _match_radius(table: _Table, nodes: np.ndarray) -> float:
     return float(max(1e-5, 0.25 * distance.min()))
 
 
-def _missing_images(table: _Table, nodes: np.ndarray, operations) -> np.ndarray:
+def _missing_images(table: NodeTable, nodes: np.ndarray, operations) -> np.ndarray:
     if not len(nodes) or len(operations) <= 1:
         return np.empty((0, 3))
     radius = _match_radius(table, nodes)
@@ -803,7 +721,7 @@ def _missing_images(table: _Table, nodes: np.ndarray, operations) -> np.ndarray:
     return unique
 
 
-def _orbits(table: _Table, nodes: np.ndarray, operations, point: np.ndarray) -> tuple[np.ndarray, int]:
+def _orbits(table: NodeTable, nodes: np.ndarray, operations, point: np.ndarray) -> tuple[np.ndarray, int]:
     """Orbit labels of the point nodes (-1 for points of a nodal line) and their unmatched images."""
     labels_out = np.full(len(nodes), -1, int)
     index = np.flatnonzero(point)
@@ -812,7 +730,7 @@ def _orbits(table: _Table, nodes: np.ndarray, operations, point: np.ndarray) -> 
     return labels_out, missing
 
 
-def _point_orbits(table: _Table, nodes: np.ndarray, operations) -> tuple[np.ndarray, int]:
+def _point_orbits(table: NodeTable, nodes: np.ndarray, operations) -> tuple[np.ndarray, int]:
     parent = list(range(len(nodes)))
 
     def find(i):
@@ -837,7 +755,7 @@ def _point_orbits(table: _Table, nodes: np.ndarray, operations) -> tuple[np.ndar
     return np.asarray([labels[root] for root in roots], int).reshape(-1), missing
 
 
-def _line_groups(table: _Table, nodes: np.ndarray, line: np.ndarray, step: float) -> list[dict[str, Any]]:
+def _line_groups(table: NodeTable, nodes: np.ndarray, line: np.ndarray, step: float) -> list[dict[str, Any]]:
     """Connected groups of nodal-line points (within two coarse mesh steps of each other)."""
     index = np.flatnonzero(line)
     if not len(index):
@@ -959,43 +877,18 @@ def _no_flux(n_occ: int, radius: float) -> dict[str, Any]:
     }
 
 
-def _occupied_block(energies: np.ndarray, n_occ: int, floor: float, n_vertices: int, nbnd: int):
-    """Bands [lo, n_occ) whose lowest is separated from the band below on the whole surface."""
-    if n_vertices * nbnd * n_occ * 16 <= STATE_BYTES_LIMIT:
-        return 0, n_occ
-    for lo in range(n_occ - 1, 0, -1):
-        if float((energies[:, lo] - energies[:, lo - 1]).min()) > floor:
-            return lo, n_occ
-    return 0, n_occ
-
-
-def _flux_at(table, centre_cart, radius, shape, n_occ, n, floor, isolation):
+def _flux_at(table, centre_cart, radius, shape, n_occ, n, floor):
+    """``((flux, largest plaquette flux), gap)`` through the surface with ``n`` plaquettes per edge."""
     vertices, plaquettes = kernels.cube_surface(n)
     points = table.fractional(centre_cart + radius * vertices @ shape.T)
-    if len(points) * table.nbnd * n_occ * 16 <= STATE_BYTES_LIMIT:
-        block = (0, n_occ)
-        energies, states = table.states(points, block)
-    else:
-        energies = table.scan(points, n_occ - 1, window=table.nbnd)[2]
-        block = _occupied_block(energies, n_occ, isolation, len(points), table.nbnd)
-        states = None
-    gap = float((energies[:, n_occ] - energies[:, n_occ - 1]).min())
-    if gap <= floor:
-        return None, gap, (0, n_occ)
-    if states is None:
-        _, states = table.states(points, block)
-    edges, sides, orientation = kernels.surface_edges(plaquettes)
-    links, smallest = kernels.edge_links(states, edges)
-    if smallest < kernels.LINK_FLOOR:
-        return (math.nan, math.inf), gap, block
-    return kernels.surface_flux(links, sides, orientation), gap, block
+    return table.surface_flux(points, plaquettes, n_occ, floor)
 
 
-def _cube_value(table, centre_cart, radius, shape, n_occ, floor, isolation) -> dict[str, Any] | None:
+def _cube_value(table, centre_cart, radius, shape, n_occ, floor) -> dict[str, Any] | None:
     """The converged flux through one surface, or None when the gap closes on it."""
     previous = None
     for n in FLUX_LEVELS:
-        result, gap, block = _flux_at(table, centre_cart, radius, shape, n_occ, n, floor, isolation)
+        result, gap = _flux_at(table, centre_cart, radius, shape, n_occ, n, floor)
         if result is None:
             return None
         value, largest = result
@@ -1007,11 +900,11 @@ def _cube_value(table, centre_cart, radius, shape, n_occ, floor, isolation) -> d
                     "mesh": n,
                     "max_flux": largest,
                     "surface_gap": gap,
-                    "bands": block,
+                    "bands": (0, n_occ),
                     "radius": radius,
                 }
             previous = rounded
-    return {**_no_flux(n_occ, radius), "mesh": FLUX_LEVELS[-1], "surface_gap": gap, "bands": block}
+    return {**_no_flux(n_occ, radius), "mesh": FLUX_LEVELS[-1], "surface_gap": gap}
 
 
 def _cube_chirality(table, node, n_occ, radius, shape, slope, isolation, deadline) -> dict[str, Any]:
@@ -1027,7 +920,7 @@ def _cube_chirality(table, node, n_occ, radius, shape, slope, isolation, deadlin
     def value(size: float) -> dict[str, Any] | None:
         if size not in cache:
             floor = max(slope * size, 1e-9) if slope else isolation
-            cache[size] = _cube_value(table, centre, size, shape, n_occ, floor, isolation)
+            cache[size] = _cube_value(table, centre, size, shape, n_occ, floor)
         return cache[size]
 
     last = _no_flux(n_occ, radius)
@@ -1231,7 +1124,7 @@ def _assemble(table, nodes, records, orbits, info) -> ObservableResult:
     return ObservableResult(arrays, dims, units, metadata)
 
 
-def _shortest(table: _Table, fractional: np.ndarray) -> np.ndarray:
+def _shortest(table: NodeTable, fractional: np.ndarray) -> np.ndarray:
     """The Cartesian image of a fractional point closest to Gamma (Wigner-Seitz fold)."""
     from itertools import product
 

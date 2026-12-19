@@ -4,7 +4,17 @@ import time
 
 import numpy as np
 import pytest
-from weyl_models import PAULI, double_weyl, embedded, four_node, gapped, nodal_ring, stacked, two_node
+from weyl_models import (
+    PAULI,
+    double_weyl,
+    embedded,
+    four_node,
+    gapped,
+    nodal_ring,
+    roughened,
+    stacked,
+    two_node,
+)
 
 from queer.observables import nodes as nodes_module
 from queer.observables.geometry import chirality as quadrature_chirality
@@ -120,7 +130,7 @@ def test_a_dropped_seed_reports_an_incomplete_search():
 
 def test_a_finer_mesh_settles_what_the_offset_pass_found():
     # On a 4^3 mesh the half-step pass finds nodes the primary one missed; the 8^3 mesh adds none.
-    result = search(four_node(), mesh_spacing=1.6)
+    result = search(roughened(four_node()), mesh_spacing=1.6)
     meta = result.metadata
     assert meta["offset_new"] == 2 and len(result["energy"]) == 4
     assert [(level["mesh"], level["new"]) for level in meta["mesh_levels"]] == [([8, 8, 8], 0)]
@@ -129,7 +139,7 @@ def test_a_finer_mesh_settles_what_the_offset_pass_found():
 
 
 def test_without_refinement_an_offset_find_leaves_the_search_incomplete():
-    result = search(four_node(), mesh_spacing=1.6, mesh_refinements=0)
+    result = search(roughened(four_node()), mesh_spacing=1.6, mesh_refinements=0)
     assert result.metadata["mesh_levels"] == [] and result.metadata["mesh_converged"] is False
     assert any("offset mesh found 2" in reason for reason in result.metadata["reasons"])
     with pytest.raises(ValueError, match="mesh_refinements"):
@@ -293,7 +303,7 @@ def test_avoided_minima_are_reported_once_each():
 
 
 def test_compass_search_moves_every_start_to_its_own_minimum():
-    table = nodes_module._Table(gapped(), None)
+    table = nodes_module.NodeTable(gapped(), None)
     starts = np.array([[0.03, -0.02, 0.04], [0.47, 0.52, 0.46]])
     found = nodes_module._compass(table, starts, 0, 0.05)
     before = table.scan(starts, 0)[0]
@@ -302,34 +312,38 @@ def test_compass_search_moves_every_start_to_its_own_minimum():
     np.testing.assert_allclose(found[0], 0, atol=1e-6)
 
 
-def test_the_derivative_of_the_table_is_the_sum_over_its_translations():
-    rng = np.random.default_rng(7)
-    model = embedded(two_node())
-    table = nodes_module._Table(model, None)
-    points = rng.uniform(-0.5, 0.5, (5, 3))
-    got = kernels.bloch_derivatives(table.translations, table.hopping, table.lattice, points)
-    vectors = table.translations @ table.lattice
-    phase = np.exp(2j * np.pi * points @ table.translations.T)
-    want = np.einsum("kr,ra,rij->kaij", phase, 1j * vectors, table.hopping)
-    np.testing.assert_allclose(got, 0.5 * (want + want.conj().swapaxes(-1, -2)), atol=1e-13)
-    step = 1e-5 * np.linalg.inv(table.reciprocal)[0]
-    ahead = kernels.bloch_hamiltonians(table.translations, table.hopping, points + step)
-    behind = kernels.bloch_hamiltonians(table.translations, table.hopping, points - step)
-    np.testing.assert_allclose(got[:, 0], (ahead - behind) / 2e-5, atol=1e-8)
-
-
-def test_small_batches_split_over_the_workers_of_one_pool(monkeypatch):
+def test_every_batch_through_the_pool_gives_the_same_nodes(monkeypatch):
     from queer.execution import ExecutionOptions
+    from queer.observables import _node_table
 
+    serial = by_position(search(embedded(two_node()), n_occ=3))
     # Every batch counts as heavy: the search runs through the pool it opens once.
-    monkeypatch.setattr(nodes_module, "INLINE_WORK", 0.0)
-    result = search(two_node(), execution=ExecutionOptions(workers=2))
+    monkeypatch.setattr(_node_table, "INLINE_WORK", 0.0)
+    monkeypatch.setattr(_node_table, "TASK_WORK", 1.0)
+    result = search(embedded(two_node()), n_occ=3, execution=ExecutionOptions(workers=2))
     nodes = by_position(result)
-    np.testing.assert_allclose(nodes["kpoints"], [[0, 0, -0.25], [0, 0, 0.25]], atol=1e-8)
-    assert nodes["chirality"].tolist() == [1, -1]
+    np.testing.assert_allclose(nodes["kpoints"], serial["kpoints"], atol=1e-8)
+    np.testing.assert_allclose(nodes["energy"], serial["energy"], atol=1e-9)
+    assert nodes["chirality"].tolist() == serial["chirality"].tolist()
     assert result.metadata["status"] == "complete"
-    table = nodes_module._Table(two_node(), ExecutionOptions(workers=2))
-    assert len(table._chunks(np.zeros((5, 3)), 3)) == 2
+
+
+@pytest.mark.parametrize("order", [(1, 5), (5, 1)])
+def test_pairs_searched_on_one_table_match_their_own_searches(order):
+    # Copies that differ: a pair given another pair's bands must show.
+    model = stacked([roughened(four_node(), seed=s) for s in (102, 101, 108)], (0.0, 12.0, 24.0))
+    options = {"mesh_spacing": 1.6}
+    with nodes_module.node_table(model) as table:
+        table.cover(0, 4)
+        shared = {n: search(model, n_occ=n, table=table, **options) for n in order}
+        # The primary, the half-step and the halved mesh, each scanned once for both pairs.
+        assert len(table._meshes) == 3
+    for n, mine in shared.items():
+        alone = search(model, n_occ=n, **options)
+        for key in ("offset_new", "mesh_levels", "seeds", "offset_seeds", "status"):
+            assert mine.metadata[key] == alone.metadata[key]
+        np.testing.assert_allclose(by_position(mine)["kpoints"], by_position(alone)["kpoints"], atol=1e-9)
+        assert by_position(mine)["chirality"].tolist() == by_position(alone)["chirality"].tolist()
 
 
 def test_invalid_band_count_is_refused():
@@ -384,12 +398,12 @@ def test_a_direction_softer_than_the_rank_threshold_reads_as_a_line():
 
 def test_the_line_test_follows_a_ring_and_stops_beside_a_cone():
     ring = search(nodal_ring())
-    table = nodes_module._Table(nodal_ring(), None)
+    table = nodes_module.NodeTable(nodal_ring(), None)
     step = nodes_module.LINE_STEP_SHARE * 0.6
     for point in np.asarray(ring["kpoints"])[:4]:
         right = np.linalg.svd(table.linearize(point[None, :], 0).jacobian[0])[2]
         assert nodes_module._on_line(table, point, right, step, 0, 1e-6)
-    cone = nodes_module._Table(two_node(), None)
+    cone = nodes_module.NodeTable(two_node(), None)
     node = np.array([0.0, 0.0, 0.25])
     right = np.linalg.svd(cone.linearize(node[None, :], 0).jacobian[0])[2]
     assert not nodes_module._on_line(cone, node, right, step, 0, 1e-6)

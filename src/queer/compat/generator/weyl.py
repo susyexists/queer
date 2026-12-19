@@ -39,7 +39,8 @@ from typing import Any
 
 import numpy as np
 
-from ...observables.nodes import CLASSES, ORIGINS, pairs_near_fermi, weyl_points
+from ...observables._node_table import NodeTable
+from ...observables.nodes import CLASSES, ORIGINS, node_table, pairs_near_fermi, weyl_points
 from .plots import new_figure, save_figure
 from .results import (
     ERR_BAD_PARAMS,
@@ -97,13 +98,16 @@ def mesh_points(context: WannierStepContext, spacing: float) -> int:
     return int(np.prod([max(2, np.ceil(np.linalg.norm(b) / spacing)) for b in reciprocal]))
 
 
-def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
+def selection(
+    context: WannierStepContext, table: NodeTable | None = None
+) -> tuple[list[int], dict[str, Any]]:
     """The band counts N to search and how they were chosen.
 
     ``occupied_bands`` names one pair. Else ``weyl_fermi_range_eV`` takes every
     pair that can touch within that range of E_F, or of the band edges of a model
     gapped at its verified electron count, nearest first and at most ``weyl_max_pairs``.
     With the range off, or no pair inside it, the pair of the verified electron count.
+    ``table`` is the search's own, which keeps the mesh this scans for the first pair.
     """
     params = context.params
     fermi_range = params.get("weyl_fermi_range_eV")
@@ -115,7 +119,7 @@ def selection(context: WannierStepContext) -> tuple[list[int], dict[str, Any]]:
             fermi_range=float(fermi_range),
             mesh_spacing=spacing,
             occupied_bands=n_occ,
-            execution=context.parallel("Weyl band selection", MATRICES_PER_K, mesh_points(context, spacing)),
+            table=table,
         )
         limit = max(1, int(params.get("weyl_max_pairs", 32)))
         candidates = [pair["occupied_bands"] for pair in found["pairs"]]
@@ -167,8 +171,21 @@ def run_weyl(context: WannierStepContext) -> None:
             f"{list(context.periodic)} only."
         )
         return
+    spacing = settings(params)["mesh_spacing"]
+    execution = context.parallel("Weyl node search", MATRICES_PER_K, mesh_points(context, spacing))
+    # One table for the band selection and every pair: they share its workers and its meshes.
+    with node_table(context.model, execution) as table:
+        _search_pairs(context, table, block, started)
+
+
+def _search_pairs(
+    context: WannierStepContext, table: NodeTable, block: dict[str, Any], started: float
+) -> None:
+    """Choose the pairs, search each on ``table`` and write the step's results."""
+    params = context.params
+    record = context.record
     try:
-        chosen, occupation = selection(context)
+        chosen, occupation = selection(context, table)
     except ValueError as error:
         raise RunnerError(ERR_BAD_PARAMS, f"the band selection refused its settings: {error}") from error
     block["occupation"] = occupation
@@ -203,8 +220,7 @@ def run_weyl(context: WannierStepContext) -> None:
             f"energy_cnp_eV gives each node against the mid-gap level.",
         )
     budget = float(params.driver_value("time_budget_s", 0) or 0)
-    points = mesh_points(context, options["mesh_spacing"])
-    execution = context.parallel("Weyl node search", MATRICES_PER_K, points)
+    table.cover(min(chosen) - 1, max(chosen) - 1)
     results: list[Any] = []
     for position, n_occ in enumerate(chosen):
 
@@ -231,7 +247,7 @@ def run_weyl(context: WannierStepContext) -> None:
                 weyl_points(
                     context.model,
                     occupied_bands=n_occ,
-                    execution=execution,
+                    table=table,
                     deadline=deadline,
                     log=context.log,
                     checkpoint=checkpoint,
