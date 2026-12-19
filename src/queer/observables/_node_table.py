@@ -6,10 +6,11 @@ process or over a pool of worker processes:
 
 - every worker holds its own copy of the packed table, as the ranks of WannierTools and
   postw90 do, so it reads its own memory domain;
-- a batch of points is summed by the elements of the table, not by the points: each
+- a batch of points is summed by the elements of a large table, not by the points: each
   worker sums its range of elements for the whole batch into memory all of them share,
   then diagonalises its range of the points. The batch costs one pass over the table,
-  whatever the number of workers;
+  whatever the number of workers. A table that fits in a core's cache has no pass to
+  save, so there each worker sums its own points;
 - a mesh is cut into blocks of lines, each summed axis by axis
   (:func:`~queer.physics.packed.tensor_bands`), and its bands are kept: the band pairs
   of one search share every mesh;
@@ -43,21 +44,30 @@ TASK_WORK = 4e6
 MATRIX_BYTES = 512 * 1024**2
 STATE_BYTES = 512 * 1024**2
 MESH_CACHE_BYTES = 1024**3
+# A table up to this size stays in a core's cache: cut its batches by points, in one round of tasks.
+CACHED_TABLE_BYTES = 16 * 1024**2
 SHARED_MEMORY = "/dev/shm"
 # Bands on each side of the pair's middle that a scan returns.
 SCAN_WINDOW = 2
 
 
 class _Store:
-    """A packed table with its working arrays: private to this process, or files every worker maps."""
+    """A packed table with its working arrays: files every worker maps, or ``private`` to this process."""
 
-    def __init__(self, table: packed.PackedTable, folder: str | None = None):
+    def __init__(
+        self,
+        table: packed.PackedTable,
+        folder: str | None = None,
+        private: tuple[str, ...] = ("matrices", "states"),
+    ):
         self.table = table
         self.folder = folder
+        self.private = private
         self._arrays: dict[str, np.ndarray] = {}
 
     def view(self, name: str, shape: tuple[int, ...]) -> np.ndarray:
-        if self.folder is not None:
+        if name not in self.private:
+            assert self.folder is not None
             # Mapped per task: a lasting map would count as the worker's own growing memory.
             return np.memmap(Path(self.folder) / name, complex, "r+", shape=shape)
         held = self._arrays.get(name)
@@ -70,6 +80,13 @@ def _assemble(store: _Store, points, derivatives: bool, start: int, stop: int) -
     weights = packed.operator_weights(store.table, points, derivatives)
     out = store.view("matrices", (len(weights), store.table.rows.shape[1]))
     packed.assemble(store.table, weights, start, stop, out)
+
+
+def _own_points(store: _Store, function: Callable, points, derivatives: bool, *extra):
+    """Sum and solve ``points`` in one task, the matrices kept to this process."""
+    own = _Store(store.table, store.folder, (*store.private, "matrices"))
+    _assemble(own, points, derivatives, 0, store.table.rows.shape[1])
+    return function(own, len(points), 0, len(points), *extra)
 
 
 def _energies(store: _Store, count: int, first: int, last: int, low: int, high: int) -> np.ndarray:
@@ -119,7 +136,7 @@ def _start_worker(folder: str, shape: tuple[int, int], fields: tuple, private: b
     table = packed.PackedTable(
         translations, vectors, np.array(rows) if private else np.asarray(rows), n_bands, axes
     )
-    _worker_store = _Store(table, folder)
+    _worker_store = _Store(table, folder, ())
 
 
 def _in_worker(function: Callable, *arguments):
@@ -278,6 +295,16 @@ class NodeTable:
         orders = 4 if derivatives else 1
         round_size = max(1, self._limit("matrices") // (16 * size * orders))
         workers = self.options.workers if pooled else 1
+
+        def more(start: int) -> list:
+            return [value(start) if callable(value) else value for value in extra]
+
+        if pooled and self.packed.rows.nbytes <= CACHED_TABLE_BYTES:
+            cuts = _ranges(len(points), self._work(len(points), orders), workers)
+            small = max(1, round_size // workers)
+            cuts = [(c, min(c + small, b)) for a, b in cuts for c in range(a, b, small)]
+            tasks = [(function, points[a:b], derivatives, *more(a)) for a, b in cuts]
+            return self._run(pooled, _own_points, tasks)
         out = []
         for offset in range(0, len(points), round_size):
             part = points[offset : offset + round_size]
@@ -288,8 +315,7 @@ class NodeTable:
             cuts = _ranges(size, sums, workers)
             self._run(pooled, _assemble, [(part, derivatives, a, b) for a, b in cuts])
             cuts = _ranges(count, count * self.nbnd**3, workers)
-            more = [value(offset) if callable(value) else value for value in extra]
-            out += self._run(pooled, function, [(count, a, b, *more) for a, b in cuts])
+            out += self._run(pooled, function, [(count, a, b, *more(offset)) for a, b in cuts])
         return out
 
     def _work(self, count: int, orders: int) -> float:
