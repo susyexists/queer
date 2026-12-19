@@ -45,12 +45,14 @@ def dense(model, points):
 POINTS = np.random.default_rng(2).uniform(-1.5, 1.5, (7, 3))
 
 
-@pytest.fixture(params=["inline", "pool"])
+@pytest.fixture(params=["inline", "by points", "by elements"])
 def execution(request, monkeypatch):
     if request.param == "inline":
         return ExecutionOptions()
     monkeypatch.setattr(_node_table, "INLINE_WORK", 0.0)
     monkeypatch.setattr(_node_table, "TASK_WORK", 1.0)
+    if request.param == "by elements":
+        monkeypatch.setattr(_node_table, "CACHED_TABLE_BYTES", 0)
     return ExecutionOptions(workers=2)
 
 
