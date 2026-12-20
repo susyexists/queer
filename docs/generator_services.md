@@ -722,6 +722,50 @@ its energy against E_F and the charge-neutral level, the gap, both chiralities, 
 type, velocities and flux cube) and `Out/weyl_nodes_bz.png`, where opposite charges that
 project onto one point get a marker of their own.
 
+### Anomalous Hall conductivity of a Wannier model (QUEER only)
+
+`QUEER_WANNIER_AHC` integrates the intrinsic anomalous Hall conductivity of the step's own
+model with `queer.observables.ahc` (direct engine), on meshes refined until it settles:
+
+```bash
+python -m queer generator run --step QUEER_WANNIER_AHC --params queer_params.json
+```
+
+- The energies are E_F plus `ahc_energy_range_eV` (default -0.5 to 0.5 eV, 0 included) in
+  steps of `ahc_energy_step_meV` (10), at `ahc_temperature_K` (0).
+- `position_operator` `auto` takes the position matrices of `wannier90_tb.dat` when the
+  file is staged, else the Wannier centres alone with the warning
+  `position_diagonal_only`; `full` refuses to run without the file. The file must agree
+  with `_hr.dat` and `_centres.xyz` (`queer_position_mismatch` otherwise). Its H, which
+  `_hr.dat` rounds to 1e-6 eV, is used with it, and the Hermitian part of its positions, as
+  postw90 does. Hopping cutoffs need the centres alone.
+- `ws_correction` `auto` is Wannier90's own rule in this step: the images of `_wsvec.dat`, or
+  the rule recomputed and checked against `_band.dat` when the file is not staged. postw90
+  integrates the same model. WannierBerri's `do_ws_dist` rounds the centres first and can
+  choose other images where distances nearly tie (`ws_dist_tol=-1e-5` does not round);
+  WannierTools reads no `_wsvec.dat` and no position matrices.
+- The first Gamma-origin mesh has points at most `ahc_mesh_spacing_invA` (0.1) apart. Each
+  refinement halves the spacing, at most `ahc_max_refinements` (4) times.
+- `status` is `converged` when the last halving changed every component, at every energy
+  within 0.05 eV of E_F, by at most `ahc_tolerance_S_cm` (1; `ahc_tolerance_e2_h`, 0.01,
+  for a layer) or `ahc_tolerance_rel` (0.01) of the largest component at E_F, whichever is
+  larger. Otherwise it is `not_converged`, with the reason and the warning
+  `ahc_unconverged`: the refinements ran out, the next mesh has over 3e7 points, or it would
+  not fit in `time_budget_s`. The job still ends `ok`, so read the status.
+- The agreement of two meshes is evidence, not a bound: a crossing very close to E_F that
+  both meshes miss does not show.
+- A metal with crossings near E_F often ends `not_converged`: uniform meshes settle slowly
+  there, and `ahc_temperature_K` helps only a little. The change of the last halving is then
+  the error to quote. One star of k-points at a tiny avoided crossing can also give components
+  that symmetry forbids; they shrink with the mesh.
+- `ahc_without_spin_orbit` marks a model whose Wannier functions are not spinors.
+
+The `ahc` block holds sigma_yz, sigma_zx and sigma_xy in S/cm for a 3D model, and for a
+layer the sheet conductance about its normal in e^2/h, with the change of the last halving
+at every energy; `integration` lists every mesh with its values and time. `Out/ahc.dat` is
+rewritten after every mesh, and `Out/ahc.png` shows the scan with that change as a band.
+The sign is `sigma_ab = -(e^2/hbar) int f Omega_ab d^3k/(2 pi)^3`, as postw90 writes it.
+
 ### Quantum geometry of the PythTB engine
 
 `QUEER_QGEOM` (alias `PYTHTB_QGEOM`) runs the Generator's quantum-geometry step: the

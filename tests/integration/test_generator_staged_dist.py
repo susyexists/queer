@@ -56,6 +56,11 @@ STEPS = {
     },
     "QUEER_LZ_HALL": {"lz_scan_mesh": 24, "hall_field_points": 3, "hall_harmonics_max": 3},
     "QUEER_WEYL": {"occupied_bands": 1, "weyl_mesh_spacing_invA": 0.6},
+    "QUEER_WANNIER_AHC": {
+        "ahc_mesh_spacing_invA": 1.0,
+        "ahc_max_refinements": 1,
+        "ahc_energy_step_meV": 100.0,
+    },
 }
 # OpenMX steps: their PyATB function block, read from the staged scfout.
 OPENMX_STEPS = {
@@ -82,6 +87,7 @@ STEP_BLOCKS = {
     "QUEER_QGEOM": "qgeom",
     "QUEER_LZ_HALL": "lz_hall",
     "QUEER_WEYL": "weyl",
+    "QUEER_WANNIER_AHC": "ahc",
 }
 
 
@@ -190,7 +196,11 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     assert finished.returncode == 0, (finished.stderr[-2000:], document.get("error"))
     assert document["status"] == "ok" and document["engine"] == "queer"
     # QUEER's own steps reproduce no PythTB step.
-    counterpart = None if step in ("QUEER_LZ_HALL", "QUEER_WEYL") else step.replace("QUEER", "PYTHTB")
+    counterpart = (
+        None
+        if step in ("QUEER_LZ_HALL", "QUEER_WEYL", "QUEER_WANNIER_AHC")
+        else step.replace("QUEER", "PYTHTB")
+    )
     assert document["step_type"] == step and document["counterpart_step_type"] == counterpart
     provenance = document["provenance"]
     assert provenance["queer_version"] == staged["version"]
@@ -199,7 +209,7 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     assert STEP_BLOCKS[step] in document
     paths = [entry["path"] for entry in document["outputs"]]
     assert paths and all((workspace / path).is_file() for path in paths), paths
-    assert any(path.endswith(".json") for path in paths), paths
+    assert any(path.endswith((".json", "ahc.dat")) for path in paths), paths
 
 
 @pytest.mark.parametrize("step", sorted(OPENMX_STEPS))

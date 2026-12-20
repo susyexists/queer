@@ -76,7 +76,7 @@ from .estimators import (
 )
 from .memory import ParallelPlanner, model_fixed_bytes
 from .plots import display_labels_for
-from .pythtb_params import WannierStepParameters
+from .pythtb_params import STEP_WANNIER_AHC, WannierStepParameters
 from .results import (
     APPROXIMATION_NOTE,
     ERR_BAD_PARAMS,
@@ -242,6 +242,16 @@ class WannierStepContext:
         """The ``.win`` energy windows (eV, absolute) the comparison window is taken from."""
         return {key: getattr(self.win, key) for key in WIN_WINDOW_KEYS}
 
+    @property
+    def image_rule(self) -> str:
+        """The ``ws_correction`` that places the hops.
+
+        ``auto`` in the Hall step is always wannier90's own rule, ``file``: postw90 and
+        WannierBerri interpolate with it, and the step's values are to be theirs.
+        """
+        requested = str(self.params.get("ws_correction") or "auto").lower()
+        return "file" if requested == "auto" and self.step == STEP_WANNIER_AHC else requested
+
     # ------------------------------------------------------------ model
     def build_model(self) -> None:
         """Read the staged files, apply the Wigner-Seitz correction and build the model block."""
@@ -388,8 +398,8 @@ class WannierStepContext:
 
     def _ws_correct(self, raw: WannierData) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
         """The Wigner-Seitz corrected table and its report, by the driver's selection rules."""
-        mode = str(self.params.get("ws_correction") or "auto").lower()
-        report: dict[str, Any] = {"requested": mode}
+        mode = self.image_rule
+        report: dict[str, Any] = {"requested": str(self.params.get("ws_correction") or "auto").lower()}
         if self._path(WSVEC_FILENAME).exists() and mode in ("auto", "file"):
             wsvec = read_wsvec(self._path(WSVEC_FILENAME))
             translations, hopping = unfold_from_wsvec(raw, wsvec)

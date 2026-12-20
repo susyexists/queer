@@ -114,7 +114,8 @@ def test_a_step_missing_from_the_build_is_a_bad_parameter_failure(tmp_path, monk
     assert document["error"]["code"] == "queer_bad_params"
     assert document["error"]["message"] == (
         "QUEER_SLAB (PYTHTB_SLAB) is not available in this build; it runs QUEER_BANDS, QUEER_BERRY, "
-        "QUEER_LZ_HALL, QUEER_QGEOM, QUEER_TOPOLOGY, QUEER_WEYL (or their PYTHTB_ names)"
+        "QUEER_LZ_HALL, QUEER_QGEOM, QUEER_TOPOLOGY, QUEER_WANNIER_AHC, "
+        "QUEER_WEYL (or their PYTHTB_ names)"
     )
 
 
@@ -176,6 +177,7 @@ def test_capabilities_list_the_steps_of_this_build(capsys):
         "QUEER_SHIFT_CURRENT",
         "QUEER_SLAB",
         "QUEER_TOPOLOGY",
+        "QUEER_WANNIER_AHC",
         "QUEER_WEYL",
     ]
     assert payload == {"queer_version": queer.__version__, "steps": steps}
@@ -240,5 +242,6 @@ def test_the_module_entry_runs_a_step_in_its_workspace(tmp_path):
         "QUEER_SHIFT_CURRENT",
         "QUEER_SLAB",
         "QUEER_TOPOLOGY",
+        "QUEER_WANNIER_AHC",
         "QUEER_WEYL",
     ]

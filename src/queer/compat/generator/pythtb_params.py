@@ -13,7 +13,7 @@ QUEER step names are ``QUEER_BANDS``, ``QUEER_TOPOLOGY``, ``QUEER_BERRY``,
 ``QUEER_SLAB`` and ``QUEER_QGEOM``. The ``PYTHTB_*`` names of the counterparts are
 accepted as aliases, so a saved PythTB parameter file replays unchanged.
 
-QUEER's own steps, ``QUEER_LZ_HALL`` and ``QUEER_WEYL``, have no PythTB
+QUEER's own steps, ``QUEER_LZ_HALL``, ``QUEER_WEYL`` and ``QUEER_WANNIER_AHC``, have no PythTB
 counterpart; their run controls are :data:`QUEER_PARAM_KEYS`.
 
 ``QUEER_QGEOM`` also accepts the driver's API-only quantum-geometry keys
@@ -46,7 +46,8 @@ COUNTERPARTS: Mapping[str, str] = MappingProxyType(
 # QUEER's own steps on the same model files, with no PythTB counterpart.
 STEP_LZ_HALL = "QUEER_LZ_HALL"
 STEP_WEYL = "QUEER_WEYL"
-QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL, STEP_WEYL)
+STEP_WANNIER_AHC = "QUEER_WANNIER_AHC"
+QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL, STEP_WEYL, STEP_WANNIER_AHC)
 ALL_STEPS: tuple[str, ...] = STEP_TYPES + QUEER_ONLY_STEPS
 ALIASES: Mapping[str, str] = MappingProxyType({value: key for key, value in COUNTERPARTS.items()})
 
@@ -163,6 +164,15 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "weyl_max_seeds": 4000,
         "weyl_chirality_radius_invA": 0.02,
         "weyl_energy_window_eV": None,
+        # The anomalous Hall conductivity (QUEER_WANNIER_AHC only).
+        "ahc_energy_range_eV": (-0.5, 0.5),
+        "ahc_energy_step_meV": 10.0,
+        "ahc_mesh_spacing_invA": 0.1,
+        "ahc_max_refinements": 4,
+        "ahc_tolerance_S_cm": 1.0,
+        "ahc_tolerance_e2_h": 0.01,
+        "ahc_tolerance_rel": 0.01,
+        "ahc_temperature_K": 0.0,
     }
 )
 
@@ -233,6 +243,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         STEP_SLAB: ("slab_axis", "slab_cells", "slab_kpoints", "slab_window_eV", "edge_cells"),
         STEP_LZ_HALL: _OCCUPATION_KEYS,
         STEP_WEYL: ("occupied_bands",),
+        STEP_WANNIER_AHC: ("position_operator",),
         STEP_QGEOM: (
             "position_operator",
             "occupied_bands",
@@ -290,11 +301,22 @@ WEYL_KEYS = (
     "weyl_chirality_radius_invA",
     "weyl_energy_window_eV",
 )
+AHC_KEYS = (
+    "ahc_energy_range_eV",
+    "ahc_energy_step_meV",
+    "ahc_mesh_spacing_invA",
+    "ahc_max_refinements",
+    "ahc_tolerance_S_cm",
+    "ahc_tolerance_e2_h",
+    "ahc_tolerance_rel",
+    "ahc_temperature_K",
+)
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         STEP_QGEOM: ("qgeom_time_stop", "qgeom_replay_vertices"),
         STEP_LZ_HALL: LZ_HALL_KEYS,
         STEP_WEYL: WEYL_KEYS,
+        STEP_WANNIER_AHC: AHC_KEYS,
     }
 )
 
@@ -388,6 +410,17 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
                 "unit": "1/Angstrom",
             },
             "weyl_energy_window_eV": {"kind": "float_vector", "shape": 2, "ordered": True, "unit": "eV"},
+        },
+        STEP_WANNIER_AHC: {
+            "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},
+            "ahc_energy_range_eV": {"kind": "float_vector", "shape": 2, "ordered": True, "unit": "eV"},
+            "ahc_energy_step_meV": {"kind": "number", "min_exclusive": 0, "unit": "meV"},
+            "ahc_mesh_spacing_invA": {"kind": "number", "min": 0.001, "max": 1.0, "unit": "1/Angstrom"},
+            "ahc_max_refinements": {"kind": "integer", "min": 1, "max": 8},
+            "ahc_tolerance_S_cm": {"kind": "number", "min_exclusive": 0, "unit": "S/cm"},
+            "ahc_tolerance_e2_h": {"kind": "number", "min_exclusive": 0, "unit": "e^2/h"},
+            "ahc_tolerance_rel": {"kind": "number", "min": 0, "max": 1},
+            "ahc_temperature_K": {"kind": "number", "min": 0, "unit": "K"},
         },
         STEP_QGEOM: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},
