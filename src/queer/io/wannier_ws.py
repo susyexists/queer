@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from itertools import permutations
+from math import prod
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,6 +15,42 @@ if TYPE_CHECKING:
     from .wannier import WannierData, WignerSeitzData
 
 WSKey = tuple[int, int, int, int, int]
+
+
+def _row_keys(rows) -> tuple[np.ndarray, np.ndarray, list[int]] | None:
+    """One int64 per row of integers, in the rows' lexicographic order, with the lower bounds and
+    spans of the columns; None where int64 cannot hold it."""
+    if not len(rows):
+        return None
+    low, high = rows.min(axis=0), rows.max(axis=0)
+    spans = [int(b) - int(a) + 1 for a, b in zip(low, high, strict=True)]
+    if prod(spans) >= 2**62:
+        return None
+    keys = np.zeros(len(rows), np.int64)
+    for column, (start, span) in enumerate(zip(low, spans, strict=True)):
+        keys *= span
+        keys += rows[:, column] - start
+    return keys, low, spans
+
+
+def _unique_rows(rows) -> tuple[np.ndarray, np.ndarray]:
+    """``np.unique(rows, axis=0, return_inverse=True)`` of integer rows, without sorting rows."""
+    packed = _row_keys(rows)
+    if packed is None:
+        vectors, inverse = np.unique(rows, axis=0, return_inverse=True)
+        return vectors, inverse.reshape(-1)
+    keys, low, spans = packed
+    if prod(spans) <= max(1024, 4 * len(keys)):
+        present = np.zeros(prod(spans), bool)
+        present[keys] = True
+        found = np.flatnonzero(present)
+        inverse = (np.cumsum(present) - 1)[keys]
+    else:
+        found, inverse = np.unique(keys, return_inverse=True)
+    vectors = np.empty((len(found), len(spans)), np.int64)
+    for column in range(len(spans) - 1, -1, -1):
+        found, vectors[:, column] = np.divmod(found, spans[column])
+    return vectors + low, inverse.reshape(-1)
 
 
 class PackedWignerSeitzShifts(Mapping[WSKey, np.ndarray]):
@@ -32,19 +69,49 @@ class PackedWignerSeitzShifts(Mapping[WSKey, np.ndarray]):
         self.chunk_size = int(chunk_size)
         if np.any(entries[:, 5] < 1) or self.offsets[-1] != len(shifts):
             raise ValueError(f"{source}: truncated wsvec entry or nonpositive shift count")
-        self._order = np.lexsort(tuple(entries[:, column] for column in range(4, -1, -1)))
-        for start in range(1, len(entries), self.chunk_size):
-            stop = min(start + self.chunk_size, len(entries))
-            left = entries[self._order[start - 1 : stop - 1], :5]
-            right = entries[self._order[start:stop], :5]
-            if np.any(np.all(left == right, axis=1)):
-                raise ValueError(f"{source}: duplicate wsvec entry")
-        for index in np.flatnonzero(entries[:, 5] > 1):
-            block = shifts[self.offsets[index] : self.offsets[index + 1]]
-            if len(np.unique(block, axis=0)) != len(block):
-                raise ValueError(f"{source}: duplicate equivalent shifts at entry {index + 1}")
+        self._order = self._sorted_entries(source)
+        self._check_images(source)
         for array in (entries, self.offsets, shifts, self._order):
             array.setflags(write=False)
+
+    def _sorted_entries(self, source):
+        """The lexicographic order of the keys, which must be distinct."""
+        packed = _row_keys(self.entries[:, :5])
+        if packed is None:
+            order = np.lexsort(tuple(self.entries[:, column] for column in range(4, -1, -1)))
+            ordered = self.entries[order, :5]
+            repeated = np.any(np.all(ordered[1:] == ordered[:-1], axis=1))
+        else:
+            keys = packed[0]
+            if np.all(keys[1:] > keys[:-1]):  # the order wannier90 writes
+                return np.arange(len(keys))
+            order = np.argsort(keys, kind="stable")
+            keys = keys[order]
+            repeated = np.any(keys[1:] == keys[:-1])
+        if repeated:
+            raise ValueError(f"{source}: duplicate wsvec entry")
+        return order
+
+    def _check_images(self, source):
+        """The images of one entry must be distinct."""
+        counts = self.entries[:, 5]
+        several = np.flatnonzero(counts > 1)
+        if not len(several):
+            return
+        rows = np.empty((int(counts[several].sum()), 4), np.int64)
+        rows[:, 0] = np.repeat(several, counts[several])
+        rows[:, 1:] = self.images[np.repeat(counts > 1, counts)]
+        packed = _row_keys(rows)
+        if packed is None:
+            order = np.lexsort(tuple(rows[:, column] for column in range(3, -1, -1)))
+            ordered = rows[order]
+            repeated = ordered[1:][np.all(ordered[1:] == ordered[:-1], axis=1), 0]
+        else:
+            order = np.argsort(packed[0], kind="stable")
+            keys = packed[0][order]
+            repeated = rows[order[1:][keys[1:] == keys[:-1]], 0]
+        if len(repeated):
+            raise ValueError(f"{source}: duplicate equivalent shifts at entry {int(repeated.min()) + 1}")
 
     def __len__(self):
         return len(self.entries)
@@ -106,39 +173,45 @@ class PackedWignerSeitzShifts(Mapping[WSKey, np.ndarray]):
             rows = self.entries[start : start + self.chunk_size]
             if np.any(rows[:, 3:5] < 1) or np.any(rows[:, 3:5] > data.nbnd):
                 raise ValueError("wsvec translation/orbital keys do not match the HR file")
-            vectors = np.unique(rows[:, :3], axis=0)
+            vectors, _ = _unique_rows(rows[:, :3])
             if any(tuple(row) not in lookup for row in vectors):
                 raise ValueError("wsvec translation/orbital keys do not match the HR file")
         # Distinct entries, the expected count and valid indices certify coverage.
         return lookup
 
     def _image_chunks(self):
+        """Entries and images, one row per image, in bounded pieces."""
         for start in range(0, len(self.images), self.chunk_size):
             stop = min(start + self.chunk_size, len(self.images))
-            owner = np.searchsorted(self.offsets, np.arange(start, stop), side="right") - 1
-            yield self.entries[owner], self.images[start:stop]
+            first = int(np.searchsorted(self.offsets, start, side="right")) - 1
+            last = int(np.searchsorted(self.offsets, stop, side="left"))
+            counts = np.diff(np.clip(self.offsets[first : last + 1], start, stop))
+            yield np.repeat(self.entries[first:last], counts, axis=0), self.images[start:stop]
 
     def normalized_operator_arrays(self, data, arrays):
         """Scatter shared image weights into separately allocated operators."""
         source_lookup = self._source_rows(data)
         output_keys = set()
         for rows, images in self._image_chunks():
-            output_keys.update(map(tuple, np.unique(rows[:, :3] + images, axis=0)))
+            output_keys.update(map(tuple, _unique_rows(rows[:, :3] + images)[0]))
         ordered = sorted(output_keys)
         lookup = {key: index for index, key in enumerate(ordered)}
         outputs = [np.zeros((len(ordered),) + values.shape[1:], complex) for values in arrays]
+        # (translation, m, n) as one index: a scatter over flat arrays avoids the generic loop.
+        pairs = data.nbnd**2
+        flat_arrays = [values.reshape(len(values) * pairs, -1) for values in arrays]
+        flat_outputs = [output.reshape(len(ordered) * pairs, -1) for output in outputs]
         for rows, images in self._image_chunks():
-            source_vectors, inverse = np.unique(rows[:, :3], axis=0, return_inverse=True)
-            source = np.array([source_lookup[tuple(row)] for row in source_vectors], dtype=np.int64)[inverse]
-            destination_vectors, inverse = np.unique(rows[:, :3] + images, axis=0, return_inverse=True)
-            destination = np.array([lookup[tuple(row)] for row in destination_vectors], dtype=np.int64)[
-                inverse
-            ]
-            m, n = rows[:, 3] - 1, rows[:, 4] - 1
+            vectors, inverse = _unique_rows(rows[:, :3])
+            source = np.array([source_lookup[tuple(row)] for row in vectors], dtype=np.int64)[inverse]
+            vectors, inverse = _unique_rows(rows[:, :3] + images)
+            destination = np.array([lookup[tuple(row)] for row in vectors], dtype=np.int64)[inverse]
+            pair = (rows[:, 3] - 1) * data.nbnd + rows[:, 4] - 1
             weight = 1.0 / (data.degeneracies[source] * rows[:, 5])
-            for values, output in zip(arrays, outputs, strict=True):
-                scaled = values[source, m, n] * weight.reshape((-1,) + (1,) * (values.ndim - 3))
-                np.add.at(output, (destination, m, n), scaled)
+            for values, output in zip(flat_arrays, flat_outputs, strict=True):
+                scaled = values[source * pairs + pair] * weight[:, None]
+                for column in range(output.shape[1]):
+                    np.add.at(output[:, column], destination * pairs + pair, scaled[:, column])
         return np.asarray(ordered, dtype=np.int64), outputs
 
     def normalized_matrices(self, data, matrices):

@@ -7,8 +7,9 @@ import pytest
 
 from queer.execution import ExecutionOptions, execution_session
 from queer.finite_field.native import FieldPlane, NativePlaneModel
+from queer.io import wannier as wannier_io
 from queer.io.wannier import WannierData, WignerSeitzData, normalized_operators, read_hr, read_wsvec
-from queer.io.wannier_ws import PackedWignerSeitzShifts
+from queer.io.wannier_ws import PackedWignerSeitzShifts, _unique_rows
 from queer.models.wannier import WannierModel
 
 
@@ -46,6 +47,69 @@ def test_bulk_hr_reader_rejects_permissive_numeric_parser_cases(tmp_path, entry)
     path.write_text(f"test\n1\n1\n1\n{entry}\n")
     with pytest.raises(ValueError):
         read_hr(path)
+
+
+def strict_wsvec(path):
+    """Keys with image counts and images of a well-formed file, one line at a time."""
+    entries, images = [], []
+    lines = iter([fields for line in path.read_text().splitlines()[1:] if (fields := line.split())])
+    for key in lines:
+        count = int(next(lines)[0])
+        entries.append([*map(int, key), count])
+        images += [list(map(int, next(lines))) for _ in range(count)]
+    return np.array(entries), np.array(images)
+
+
+@pytest.mark.parametrize("size", [1, 40, 977, 2**24])
+def test_ws_records_do_not_depend_on_the_pieces_the_file_is_read_in(tmp_path, monkeypatch, size):
+    rng = np.random.default_rng(2)
+    path = tmp_path / "pieces_wsvec.dat"
+    with path.open("w") as stream:
+        stream.write("use_ws_distance = .true.\n")
+        for index in rng.permutation(4 * 5 * 5):
+            translation, m, n = index // 25 - 2, index // 5 % 5 + 1, index % 5 + 1
+            count = rng.integers(1, 5)
+            shifts = rng.choice(27, count, replace=False)
+            stream.write(f"  {translation} +3   0 {m}\t{n}\n" + "\n" * int(rng.integers(0, 2)))
+            stream.write(f"{count}\r\n")
+            stream.writelines(f"{s // 9 - 1} {s // 3 % 3 - 1:4d} {s % 3 - 1}\n" for s in shifts)
+    monkeypatch.setattr(wannier_io, "WSVEC_BYTES", size)
+    entries, images = strict_wsvec(path)
+    shifts = read_wsvec(path).shifts
+    np.testing.assert_array_equal(shifts.entries, entries)
+    np.testing.assert_array_equal(shifts.images, images)
+    for index in (0, 17, 99):
+        start, stop = shifts.offsets[index : index + 2]
+        np.testing.assert_array_equal(shifts[tuple(entries[index, :5])], images[start:stop])
+    # A bad line is named by its number in the file, whichever piece holds it.
+    lines = path.read_text().splitlines()
+    last = max(i for i, line in enumerate(lines) if len(line.split()) == 3)
+    lines[last] = "0 0"
+    path.write_text("\n".join(lines))
+    with pytest.raises(ValueError, match=f"dat:{last + 1}: expected three shift integers"):
+        read_wsvec(path)
+
+
+@pytest.mark.parametrize("span", [2, 40, 10**6, 10**12])
+def test_unique_rows_are_numpys(span):
+    rows = np.random.default_rng(span).integers(-span, span, size=(500, 3))
+    rows[250:] = rows[:250]
+    vectors, inverse = _unique_rows(rows)
+    expected, places = np.unique(rows, axis=0, return_inverse=True)
+    np.testing.assert_array_equal(vectors, expected)
+    np.testing.assert_array_equal(inverse, places.reshape(-1))
+
+
+@pytest.mark.parametrize("far", [5, 10**15])
+def test_ws_duplicates_are_found_at_any_distance(far):
+    keys = [[0, 0, far, 2, 1, 2], [0, 0, -far, 1, 1, 1], [0, 0, 0, 1, 2, 2]]
+    images = [[0, 0, 0], [0, far, 0], [0, 0, 0], [far, 0, 0], [0, 0, far]]
+    shifts = PackedWignerSeitzShifts(keys, images)
+    assert [tuple(shifts.entries[i, :3]) for i in shifts._order] == [(0, 0, -far), (0, 0, 0), (0, 0, far)]
+    with pytest.raises(ValueError, match="duplicate wsvec entry"):
+        PackedWignerSeitzShifts([*keys, [0, 0, far, 2, 1, 1]], [*images, [0, 0, 0]])
+    with pytest.raises(ValueError, match="duplicate equivalent shifts at entry 3"):
+        PackedWignerSeitzShifts(keys, [*images[:4], images[3]])
 
 
 def test_compact_ws_reader_across_text_chunks(tmp_path):

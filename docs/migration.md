@@ -1,5 +1,15 @@
 # Migration notes
 
+## Unreleased: Wannier90 files as they are written
+
+- `WannierModel.from_directory` accepts the positions of a Wannier90 `_tb.dat` as they are
+  written: it takes the Hermitian part of their Fourier sum, as postw90 does. Every such
+  file used to load and then stop at the first k-point with `Non-Hermitian Hamiltonian`.
+  Positions that were already Hermitian keep their values.
+- `read_tb` and `read_wsvec` read plainly written records at once. Any other record, and
+  every error message, still comes from the line-by-line reader. A wrong image line of a
+  `_wsvec.dat` is now named by its own line number, not by that of its record's first image.
+
 ## QUEER 1.8.7 Weyl search: the same nodes, sooner
 
 `QUEER_WEYL` and `weyl_points` keep their settings, defaults and results. A model of 270

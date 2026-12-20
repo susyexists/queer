@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+import warnings
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -25,6 +26,8 @@ _WIN_KEYWORD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*[=:]?\s*(.*)$")
 _WIN_TRUE = frozenset({"true", ".true.", "t", ".t.", "1", "yes"})
 _WIN_FALSE = frozenset({"false", ".false.", "f", ".f.", "0", "no"})
 _WIN_UNITS = ("bohr", "ang", "angstrom")
+# A _wsvec.dat is read in pieces of this many bytes, each extended to the end of its line.
+WSVEC_BYTES = 16 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,23 @@ def _integer(token: str, context: str) -> int:
         raise ValueError(f"{context}: expected an integer, got {token!r}") from error
 
 
+def _blanks(text):
+    """Which bytes separate fields: ASCII whitespace, as ``bytes.split`` has it."""
+    return (text == 32) | ((text >= 9) & (text <= 13))
+
+
+def _plain_integers(body: bytes) -> bool:
+    """Whether ``body`` holds only blanks and signed integers of at most 18 characters."""
+    text = np.frombuffer(b" " + body + b" ", np.uint8)
+    blank = _blanks(text)
+    digit = (text >= 48) & (text <= 57)
+    sign = np.flatnonzero(~(blank | digit))
+    if not (np.isin(text[sign], (43, 45)).all() and blank[sign - 1].all() and digit[sign + 1].all()):
+        return False
+    edges = np.flatnonzero(blank[1:] != blank[:-1])
+    return bool(np.all(edges[1::2] - edges[::2] <= 18))
+
+
 def _integer_tokens(body, context):
     """Strict bulk integer conversion, avoiding numpy's permissive edge cases."""
     if isinstance(body, str):
@@ -126,12 +146,13 @@ def _integer_tokens(body, context):
             body = body.encode("ascii")
         except UnicodeEncodeError as error:
             raise ValueError(f"{context}: expected integer data") from error
-    if re.search(rb"[^0-9+\-\s]|(?<=[0-9])[+\-]|[+\-](?![0-9])", body):
-        raise ValueError(f"{context}: expected integer data")
-    for token in re.findall(rb"[+\-]?[0-9]{19,}", body):
-        value = int(token)
-        if not np.iinfo(np.int64).min <= value <= np.iinfo(np.int64).max:
-            raise ValueError(f"{context}: integer outside int64 range")
+    if not _plain_integers(body):
+        if re.search(rb"[^0-9+\-\s]|(?<=[0-9])[+\-]|[+\-](?![0-9])", body):
+            raise ValueError(f"{context}: expected integer data")
+        for token in re.findall(rb"[+\-]?[0-9]{19,}", body):
+            value = int(token)
+            if not np.iinfo(np.int64).min <= value <= np.iinfo(np.int64).max:
+                raise ValueError(f"{context}: integer outside int64 range")
     try:
         return np.fromstring(body.decode("ascii"), dtype=np.int64, sep=" ")
     except ValueError as error:
@@ -250,6 +271,43 @@ def read_hr(path: str | Path) -> WannierData:
     return WannierData(*arrays)
 
 
+def _line_widths(body: bytes) -> np.ndarray:
+    """The number of fields on every line of ``body``."""
+    text = np.frombuffer(body, np.uint8)
+    blank = _blanks(text)
+    begins = ~blank
+    begins[1:] &= blank[:-1]
+    ends = np.flatnonzero(text == 10)
+    if not len(ends) or ends[-1] != len(text) - 1:
+        ends = np.r_[ends, len(text)]
+    return np.diff(np.searchsorted(np.flatnonzero(begins), ends), prepend=0)
+
+
+def _wsvec_records(widths, tokens):
+    """The leading run of complete records: (N,6) keys with their image counts, the images, the lines.
+
+    A record is a line ``R1 R2 R3 m n``, a line with a positive count and that many lines of
+    three integers. The run ends before the first record that is cut off or written otherwise.
+    """
+    lines = np.r_[np.flatnonzero(widths == 5), len(widths)]
+    first, following = lines[:-1], lines[1:]
+    if not len(first) or first[0]:
+        return np.empty((0, 6), np.int64), np.empty((0, 3), np.int64), 0
+    begin = np.r_[0, np.cumsum(widths)]
+    triples = np.r_[0, np.cumsum(widths == 3)]
+    counted = following > first + 1
+    counted &= widths[np.minimum(first + 1, len(widths) - 1)] == 1
+    counts = np.zeros(len(first), np.int64)
+    counts[counted] = tokens[begin[first[counted] + 1]]
+    whole = counted & (counts >= 1) & (following - first - 2 == counts)
+    whole &= triples[following] - triples[first] == counts
+    good = len(whole) if whole.all() else int(np.argmin(whole))
+    rows = int(lines[good])
+    records = np.column_stack((tokens[begin[first[:good], None] + np.arange(5)], counts[:good]))
+    places = begin[:-1][:rows][widths[:rows] == 3]
+    return records, tokens[places[:, None] + np.arange(3)], rows
+
+
 def read_wsvec(path: str | Path) -> WignerSeitzData:
     """Read integer superlattice shifts keyed by (R1,R2,R3,m,n)."""
     source = Path(path)
@@ -262,22 +320,34 @@ def read_wsvec(path: str | Path) -> WignerSeitzData:
         if not match:
             raise ValueError(f"{source}: wsvec header must specify use_ws_distance")
         applied = re.search(r"write_ndegen_applied\s*=\s*\.?true\.?", header) is not None
-        while lines := list(islice(stream, 65536)):
-            widths = np.fromiter((len(line.split()) for line in lines), dtype=np.int64)
+        while body := stream.read(WSVEC_BYTES):
+            body += stream.readline()
+            widths = _line_widths(body)
             active = np.flatnonzero(widths)
             numbers = active + line_offset + 1
+            line_offset += len(widths)
             widths = widths[active]
-            body = b"".join(lines)
             tokens = _integer_tokens(body, source)
             records = np.empty((np.count_nonzero(widths == 5) + 1, 6), dtype=np.int64)
             shifts = np.empty((np.count_nonzero(widths == 3), 3), dtype=np.int64)
             row = token = record_count = shift_count = 0
             while row < len(widths):
+                if current is None and not remaining:
+                    plain, plain_shifts, rows = _wsvec_records(widths[row:], tokens[token:])
+                    if rows:
+                        records[record_count : record_count + len(plain)] = plain
+                        shifts[shift_count : shift_count + len(plain_shifts)] = plain_shifts
+                        record_count += len(plain)
+                        shift_count += len(plain_shifts)
+                        token += 6 * len(plain) + 3 * len(plain_shifts)
+                        row += rows
+                        continue
                 context = f"{source}:{numbers[row]}"
                 if remaining:
                     count = min(remaining, len(widths) - row)
-                    if np.any(widths[row : row + count] != 3):
-                        raise ValueError(f"{context}: expected three shift integers")
+                    wrong = np.flatnonzero(widths[row : row + count] != 3)
+                    if len(wrong):
+                        raise ValueError(f"{source}:{numbers[row + wrong[0]]}: expected three shift integers")
                     shifts[shift_count : shift_count + count] = tokens[token : token + 3 * count].reshape(
                         -1, 3
                     )
@@ -305,7 +375,6 @@ def read_wsvec(path: str | Path) -> WignerSeitzData:
                     token += 1
             entries.append(records[:record_count].copy())
             images.append(shifts[:shift_count].copy())
-            line_offset += len(lines)
     if current is not None or remaining:
         raise ValueError(f"{source}: truncated wsvec entry")
     entry_array = np.concatenate(entries) if entries else np.empty((0, 6), np.int64)
@@ -326,6 +395,109 @@ def _number(token: str, context: str) -> float:
     return value
 
 
+class _TbLines:
+    """The lines of a ``_tb.dat``, taken one by one or a whole orbital matrix at a time."""
+
+    def __init__(self, source: Path, stream):
+        self.source = source
+        self.stream = stream
+        self.number = 0
+        self.returned: Iterator[bytes] = iter(())
+
+    def next(self) -> tuple[str, list[str]] | None:
+        """The context and fields of the next line that is not blank; None at the end."""
+        for lines in (self.returned, self.stream):
+            for line in lines:
+                self.number += 1
+                fields = line.decode("utf-8").split()
+                if fields:
+                    return f"{self.source}:{self.number}", fields
+        return None
+
+    def take(self, what: str) -> tuple[str, list[str]]:
+        entry = self.next()
+        if entry is None:
+            raise ValueError(f"{self.source}: incomplete TB {what}")
+        return entry
+
+    def matrix(self, target: np.ndarray, columns: int) -> None:
+        """Read NB^2 lines ``m n Re Im ...`` of ``columns`` fields into ``target`` (NB,NB,...)."""
+        nbnd = len(target)
+        rows = list(islice(self.stream, nbnd**2))
+        entries = _matrix_entries(rows, nbnd, columns)
+        if entries is None:
+            # Not plainly written, or wrong: one by one, for the value or the error of its line.
+            self.returned = iter(rows)
+            self._matrix_by_line(target, columns)
+            return
+        self.number += len(rows)
+        order, values = entries
+        target.reshape(nbnd**2, -1)[order] = values
+
+    def _matrix_by_line(self, target, columns):
+        nbnd = len(target)
+        seen = np.zeros((nbnd, nbnd), bool)
+        for _ in range(nbnd**2):
+            context, fields = self.take("matrix entries")
+            if len(fields) != columns:
+                raise ValueError(f"{context}: expected {columns} fields per matrix entry")
+            m, n = (_integer(field, context) - 1 for field in fields[:2])
+            if not (0 <= m < nbnd and 0 <= n < nbnd):
+                raise ValueError(f"{context}: orbital index outside 1..{nbnd}")
+            if seen[m, n]:
+                raise ValueError(f"{context}: duplicate orbital entry")
+            seen[m, n] = True
+            values = [_number(field, context) for field in fields[2:]]
+            complex_values = np.asarray(values[::2]) + 1j * np.asarray(values[1::2])
+            target[m, n] = complex_values[0] if columns == 4 else complex_values
+
+
+def _translation(line: tuple[str, list[str]]) -> tuple[str, tuple[int, ...]]:
+    context, fields = line
+    if len(fields) != 3:
+        raise ValueError(f"{context}: expected three translation integers")
+    return context, tuple(_integer(field, context) for field in fields)
+
+
+def _matrix_entries(rows, nbnd, columns):
+    """Flat indices ``m NB + n`` and complex values of NB^2 plainly written lines, else None.
+
+    Plain is ``columns`` fields on every line, two integers and then numbers with a decimal
+    point, and every orbital pair once. The strict reader reads such lines to the same values.
+    """
+    if len(rows) != nbnd**2:
+        return None
+    text = b"".join(rows)
+    if text.count(b".") != len(rows) * (columns - 2):
+        return None
+    blank = np.frombuffer(text, np.uint8) <= 32
+    begins = ~blank
+    begins[1:] &= blank[:-1]
+    tokens = np.flatnonzero(begins)
+    if len(tokens) != len(rows) * columns:
+        return None
+    tokens = tokens.reshape(-1, columns)
+    ends = np.cumsum(np.fromiter(map(len, rows), np.int64, len(rows)))
+    if np.any(tokens[1:, 0] < ends[:-1]) or np.any(tokens[:, -1] >= ends):
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            numbers = np.fromstring(text, dtype=float, sep=" ")
+    except (DeprecationWarning, ValueError):
+        return None
+    if numbers.size != tokens.size or not np.isfinite(numbers).all():
+        return None
+    numbers = numbers.reshape(-1, columns)
+    orbitals = numbers[:, :2].astype(np.int64)
+    if np.any(orbitals != numbers[:, :2]) or orbitals.min() < 1 or orbitals.max() > nbnd:
+        return None
+    order = (orbitals[:, 0] - 1) * nbnd + orbitals[:, 1] - 1
+    if np.any(np.bincount(order, minlength=nbnd**2) != 1):
+        return None
+    return order, numbers[:, 2:].copy().view(complex)
+
+
 def read_tb(path: str | Path) -> WannierData:
     """Read lattice, HR blocks and optional full Cartesian position blocks.
 
@@ -334,29 +506,22 @@ def read_tb(path: str | Path) -> WannierData:
     A present but incomplete position section is an error.
     """
     source = Path(path)
-    with source.open(encoding="utf-8") as stream:
+    with source.open("rb") as stream:
         stream.readline()  # creation header
-        lines = iter((i, line.strip()) for i, line in enumerate(stream, 2) if line.strip())
-
-        def take(what):
-            try:
-                number, line = next(lines)
-            except StopIteration as error:
-                raise ValueError(f"{source}: incomplete TB {what}") from error
-            return f"{source}:{number}", line.split()
-
+        lines = _TbLines(source, stream)
+        lines.number = 1
         lattice_rows = []
         for _ in range(3):
-            context, fields = take("lattice")
+            context, fields = lines.take("lattice")
             if len(fields) != 3:
                 raise ValueError(f"{context}: expected three lattice components")
             lattice_rows.append([_number(field, context) for field in fields])
         lattice = validated_lattice(lattice_rows).copy()
-        context, fields = take("band count")
+        context, fields = lines.take("band count")
         if len(fields) != 1:
             raise ValueError(f"{context}: expected one band count")
         nbnd = _integer(fields[0], context)
-        context, fields = take("translation count")
+        context, fields = lines.take("translation count")
         if len(fields) != 1:
             raise ValueError(f"{context}: expected one translation count")
         nrpts = _integer(fields[0], context)
@@ -364,59 +529,33 @@ def read_tb(path: str | Path) -> WannierData:
             raise ValueError(f"{source}: band and translation counts must be positive")
         degeneracies: list[int] = []
         while len(degeneracies) < nrpts:
-            context, fields = take("degeneracy block")
+            context, fields = lines.take("degeneracy block")
             degeneracies.extend(_integer(field, context) for field in fields)
         if len(degeneracies) != nrpts or min(degeneracies) < 1:
             raise ValueError(f"{source}: expected {nrpts} positive degeneracies")
         translations = []
-        lookup = {}
+        lookup: dict[tuple[int, ...], int] = {}
         hopping = np.empty((nrpts, nbnd, nbnd), complex)
-
-        def block(array, index, columns):
-            seen = np.zeros((nbnd, nbnd), bool)
-            for _ in range(nbnd**2):
-                context, fields = take("matrix entries")
-                if len(fields) != columns:
-                    raise ValueError(f"{context}: expected {columns} fields per matrix entry")
-                m, n = (_integer(field, context) - 1 for field in fields[:2])
-                if not (0 <= m < nbnd and 0 <= n < nbnd):
-                    raise ValueError(f"{context}: orbital index outside 1..{nbnd}")
-                if seen[m, n]:
-                    raise ValueError(f"{context}: duplicate orbital entry")
-                seen[m, n] = True
-                values = [_number(field, context) for field in fields[2:]]
-                complex_values = np.asarray(values[::2]) + 1j * np.asarray(values[1::2])
-                array[index, m, n] = complex_values[0] if columns == 4 else complex_values
-
         for index in range(nrpts):
-            context, fields = take("Hamiltonian block header")
-            if len(fields) != 3:
-                raise ValueError(f"{context}: expected three translation integers")
-            translation = tuple(_integer(field, context) for field in fields)
+            context, translation = _translation(lines.take("Hamiltonian block header"))
             if translation in lookup:
                 raise ValueError(f"{context}: duplicate Hamiltonian translation")
             lookup[translation] = index
             translations.append(translation)
-            block(hopping, index, 4)
+            lines.matrix(hopping[index], 4)
         position = None
-        first_position = next(lines, None)
-        if first_position is not None:
+        following = lines.next()
+        if following is not None:
             position = np.empty((nrpts, nbnd, nbnd, 3), complex)
             seen_translations = set()
             for count in range(nrpts):
-                if count == 0:
-                    line_number, line = first_position
-                    context, fields = f"{source}:{line_number}", line.split()
-                else:
-                    context, fields = take("position block header")
-                if len(fields) != 3:
-                    raise ValueError(f"{context}: expected three translation integers")
-                translation = tuple(_integer(field, context) for field in fields)
+                header = following if count == 0 else lines.take("position block header")
+                context, translation = _translation(header)
                 if translation not in lookup or translation in seen_translations:
                     raise ValueError(f"{context}: unexpected or duplicate position translation")
                 seen_translations.add(translation)
-                block(position, lookup[translation], 8)
-            if next(lines, None) is not None:
+                lines.matrix(position[lookup[translation]], 8)
+            if lines.next() is not None:
                 raise ValueError(f"{source}: unexpected trailing TB entries")
     translation_array = np.asarray(translations, np.int64)
     degeneracy_array = np.asarray(degeneracies, np.int64)

@@ -5,6 +5,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from queer.execution import ExecutionOptions
+from queer.io import wannier
 from queer.io.wannier import (
     BOHR_ANGSTROM,
     normalized_operators,
@@ -15,6 +16,8 @@ from queer.io.wannier import (
 )
 from queer.models.wannier import WannierModel
 from queer.observables.geometry import band_pair_geometry
+from queer.observables.integrated import ahc
+from queer.physics.validation import NumericalError
 
 
 def write_tb(path, translations, hopping, position, degeneracies, lattice=np.eye(3)):
@@ -182,3 +185,90 @@ def test_xyz_truncated_nonfinite_and_extra_records(tmp_path):
         path.write_text(text)
         with pytest.raises(ValueError):
             read_centres_xyz(path)
+
+
+def finite_difference_tables():
+    """A Hermitian H with positions that are not, as wannier90's finite differences leave them."""
+    rng = np.random.default_rng(4)
+    translations = np.array([[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 1], [0, -1, -1]])
+    raw = rng.normal(size=(5, 3, 3)) + 1j * rng.normal(size=(5, 3, 3))
+    partner = [0, 2, 1, 4, 3]
+    hopping = (raw + raw[partner].conj().swapaxes(1, 2)) / 2
+    position = rng.normal(size=(5, 3, 3, 3)) + 1j * rng.normal(size=(5, 3, 3, 3))
+    return translations, hopping, position, partner
+
+
+def test_file_positions_are_the_hermitian_part_of_their_fourier_sum(tmp_path):
+    translations, hopping, position, partner = finite_difference_tables()
+    write_tb(tmp_path / "wannier90_tb.dat", translations, hopping, position, [1, 2, 2, 1, 1])
+    model = WannierModel.from_directory(tmp_path)
+    weights = np.array([1, 2, 2, 1, 1]).reshape(-1, 1, 1, 1)
+    point = np.array([0.17, -0.31, 0.4])
+    phase = np.exp(2j * np.pi * (translations @ point))
+    total = np.einsum("r,rija->aij", phase, position / weights)
+    assert_allclose(model.position(point), (total + total.conj().swapaxes(1, 2)) / 2, atol=1e-13)
+    defect = position / weights - (position / weights)[partner].conj().swapaxes(1, 2)
+    assert_allclose(model.metadata["position_antihermitian_max"], np.abs(defect).max() / 2, rtol=1e-12)
+    assert_allclose(model.raw_data.position, position)
+    assert np.isfinite(ahc(model, grid=(2, 2, 2), chemical_potentials=[0.0])["ahc"]).all()
+    # The Hamiltonian of a file gets no such treatment.
+    broken = hopping.copy()
+    broken[1, 0, 1] += 1e-3
+    write_tb(tmp_path / "wannier90_tb.dat", translations, broken, position, [1, 2, 2, 1, 1])
+    with pytest.raises(NumericalError, match="Non-Hermitian"):
+        ahc(WannierModel.from_directory(tmp_path), grid=(2, 2, 2), chemical_potentials=[0.0])
+
+
+def test_tb_blocks_read_in_bulk_equal_the_strict_reader(tmp_path, monkeypatch):
+    translations, hopping, position, _ = finite_difference_tables()
+    path = tmp_path / "wannier90_tb.dat"
+    write_tb(path, translations, 1e-7 * hopping, 1e3 * position, [1, 2, 2, 1, 1])
+    calls = []
+    by_line = wannier._TbLines._matrix_by_line
+    monkeypatch.setattr(
+        wannier._TbLines, "_matrix_by_line", lambda *args: (calls.append(1), by_line(*args))[1]
+    )
+    bulk = read_tb(path)
+    assert not calls
+    monkeypatch.setattr(wannier, "_matrix_entries", lambda *args: None)
+    strict = read_tb(path)
+    assert len(calls) == 10
+    for name in ("translations", "hopping", "degeneracies", "position", "lattice"):
+        np.testing.assert_array_equal(getattr(bulk, name), getattr(strict, name))
+
+
+@pytest.mark.parametrize(
+    "line, text, message",
+    [
+        (12, "1 1 nan 0.0", "wannier90_tb.dat:13: nonfinite"),
+        (12, "1 1 0.0", "wannier90_tb.dat:13: expected 4 fields"),
+        (12, "1 4 0.0 0.0", "wannier90_tb.dat:13: orbital index outside 1..3"),
+        (12, "3 3 0.0 0.0", "wannier90_tb.dat:13: duplicate orbital entry"),
+        (12, "1 1 0.5x 0.0", "wannier90_tb.dat:13: invalid number"),
+        (12, "1 1.5 0 0.0", "wannier90_tb.dat:13: expected an integer"),
+    ],
+)
+def test_a_bad_tb_line_is_named(tmp_path, line, text, message):
+    translations, hopping, position, _ = finite_difference_tables()
+    path = tmp_path / "wannier90_tb.dat"
+    write_tb(path, translations, hopping, position, [1, 1, 1, 1, 1])
+    lines = path.read_text().splitlines()
+    assert len(lines[line].split()) == 4
+    lines[line] = text
+    path.write_text("\n".join(lines) + "\n")
+    with pytest.raises(ValueError, match=message):
+        read_tb(path)
+
+
+def test_tb_lines_the_bulk_reader_leaves_keep_their_values(tmp_path):
+    translations, hopping, position, _ = finite_difference_tables()
+    path = tmp_path / "wannier90_tb.dat"
+    write_tb(path, translations, hopping, position, [1, 1, 1, 1, 1])
+    want = read_tb(path)
+    lines = path.read_text().splitlines()
+    lines[12] = lines[12].replace("e", "D")
+    lines.insert(14, "")
+    path.write_text("\n".join(lines) + "\n")
+    got = read_tb(path)
+    np.testing.assert_array_equal(got.hopping, want.hopping)
+    np.testing.assert_array_equal(got.position, want.position)
