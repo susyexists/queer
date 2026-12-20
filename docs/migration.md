@@ -1,5 +1,17 @@
 # Migration notes
 
+## Unreleased: the anomalous Hall conductivity of a Wannier model as a Generator step
+
+- `QUEER_WANNIER_AHC` (new, QUEER only) integrates `ahc` on the model of a WANNIER run over
+  energies around E_F, on meshes refined until the result settles, with the position matrices
+  of `wannier90_tb.dat` when they are staged and the hops placed by Wannier90's own rule, so
+  that its values are those of postw90 on the same mesh. It adds the settings `ahc_energy_range_eV`,
+  `ahc_energy_step_meV`, `ahc_temperature_K`, `ahc_mesh_spacing_invA`, `ahc_max_refinements`
+  and the `ahc_tolerance_*` keys, the result blocks `ahc` and `integration`, and the warnings
+  `ahc_unconverged` and `ahc_without_spin_orbit`. No existing step changes.
+- A run that did not settle ends `ok` with `ahc.status` `not_converged`: read the status
+  before using the value.
+
 ## QUEER 1.8.8: the anomalous Hall conductivity in batches of k-points
 
 - `WannierModel.from_directory` accepts the positions of a Wannier90 `_tb.dat` as they are
