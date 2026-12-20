@@ -15,8 +15,11 @@ from ..execution import ExecutionOptions, execution_session
 from ..geometry.lattice import reciprocal_lattice, validated_lattice, validated_points
 from ..geometry.paths import KPath, interpolate_path, parse_point_names
 from ..io.openmx import OpenMXData, read_scfout
+from ..physics.eigensystems import validate_states
+from ..physics.hall import CurvatureTable, sparse_curvature_table
 from ..physics.validation import NumericalError as NumericalError
 from .contracts import FrozenEigenstateBatch as EigenstateBatch
+from .contracts import keeps_operators
 
 
 def _blocks(translations, matrices, name):
@@ -125,15 +128,7 @@ def _solve_points(model, points, selection):
             raise NumericalError(
                 f"Positive-definite overlap/generalized solver failed at k={point.tolist()}"
             ) from error
-        residual = h @ coeff - (s @ coeff) * energy[None, :]
-        norm = max(
-            1.0,
-            np.linalg.norm(h, ord=np.inf) * np.linalg.norm(coeff, ord=np.inf),
-            np.linalg.norm(s @ coeff, ord=np.inf) * np.max(np.abs(energy), initial=0),
-        )
-        normalization = coeff.conj().T @ s @ coeff - np.eye(model.nbnd)
-        if np.linalg.norm(residual, ord=np.inf) / norm > 1e-10 or np.max(np.abs(normalization)) > 1e-10:
-            raise NumericalError(f"Generalized eigenstate validation failed at k={point.tolist()}")
+        validate_states(h[None], s[None], energy[None], coeff[None], point[None])
         values[:, i], vectors[i], overlaps[i] = energy[selection], coeff[:, selection], s
     return values, vectors, overlaps
 
@@ -381,6 +376,29 @@ class OpenMXModel:
             "S": (s + s.conj().swapaxes(-1, -2)) / 2,
             "r": derivative_position,
         }
+
+    def curvature_tables(self) -> tuple[CurvatureTable, ...]:
+        """The model packed for :func:`queer.physics.hall.table_curvatures`, one table per spin channel.
+
+        Empty when an operator identity does not hold: the point-by-point evaluation
+        then decides, and names the k-point or the operator it refuses. Empty too for a
+        subclass with operators of its own.
+        """
+        if not keeps_operators(self, OpenMXModel):
+            return ()
+        size = self.n_spatial if self.spin_mode == "collinear" else self.nbnd
+        tables = []
+        for start in range(0, self.nbnd, size):
+            rows = slice(start, start + size)
+            h, s, *r = (
+                {key: block[rows, rows] for key, block in blocks.items()}
+                for blocks in (self.hamiltonian_blocks, self.overlap_blocks, *self.position_blocks)
+            )
+            table = sparse_curvature_table(h, s, r, self.lattice, self.hermiticity_tolerance)
+            if table is None:
+                return ()
+            tables.append(table)
+        return tuple(tables)
 
     def _band_indices(self, bands, spin=None):
         available = np.arange(self.nbnd)

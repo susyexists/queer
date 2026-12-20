@@ -26,11 +26,12 @@ from ..io.wannier import (
     read_wsvec,
     resolve_wannier_files,
 )
+from ..physics.hall import CurvatureTable, curvature_table
 from ..physics.operators import assemble as _assemble
 from ..physics.operators import hermitian_part, hermitize_table, positive_translation, table_hermiticity
 from ..physics.operators import validate_assembly as _validate_assembly
 from ..physics.validation import NumericalError as NumericalError
-from .contracts import EigenstateBatch
+from .contracts import EigenstateBatch, keeps_operators
 
 _LINE_MIN_GAIN = 2
 _LINE_CACHE_BYTES = 128 * 1024**2
@@ -714,6 +715,20 @@ class WannierModel:
         if not np.isfinite(matrices).all():
             raise NumericalError("analytic Hamiltonian assembly produced nonfinite values")
         return matrices[0] if single else matrices
+
+    def curvature_tables(self) -> tuple[CurvatureTable, ...]:
+        """The model packed for :func:`queer.physics.hall.table_curvatures`, as one table.
+
+        Empty when an operator is not Hermitian (or a translation repeats): the
+        point-by-point evaluation then decides, and names the k-point it refuses. Empty
+        too for a subclass with operators of its own.
+        """
+        if self.lattice is None or not keeps_operators(self, WannierModel):
+            return ()
+        table = curvature_table(
+            self.translations, self.hopping_matrices, self.lattice, self.position_matrices, self.centres
+        )
+        return () if table is None else (table,)
 
     def overlap(self, k):
         self._point(k)

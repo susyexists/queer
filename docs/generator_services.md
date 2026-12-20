@@ -1231,8 +1231,8 @@ A 1 x 1 x 1 `adaptive_grid` does not switch PyATB's replacement off: a flagged
 node is still replaced by the node half a cell below it.
 
 **Integration.** A Grid with the refinement off is the plain Gamma-origin sum,
-evaluated point by point with the functions `queer.observables.integrated.ahc`
-sums (the same result to the last bit); each point's occupation facts give the
+evaluated with the curvature kernel of `queer.observables.integrated.ahc` (the same
+result to rounding); each point's occupation facts give the
 flagged set `F`: points with a level within `delta_EF` of E_F and, for the direct
 engine, an occupied-empty pair in one spin channel closer than 1e-4 eV, where
 `delta_EF = 1e-6 eV * HARTREE_EV / 27.211324570273` (the Fermi-energy agreement

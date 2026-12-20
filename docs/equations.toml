@@ -225,9 +225,9 @@ output_units = "angstrom^2"
 assumptions = ["Individual bands are resolved or complete occupied blocks are traced"]
 conventions = ["Direct and projected Kubo definitions remain separately selected"]
 canonical = "queer.physics.geometry:band_curvatures"
-specialized_backends = ["queer.physics.geometry:interband_products", "queer.finite_field.geometry.patch:RadialPatch.evaluate"]
+specialized_backends = ["queer.physics.geometry:interband_products", "queer.physics.hall:table_curvatures", "queer.finite_field.geometry.patch:RadialPatch.evaluate"]
 source_references = ["docs/scientific_conventions.md#nonorthogonal-geometry-and-integrated-responses"]
-independent_tests = ["tests/numerical/test_openmx_geometry_integrated.py::test_qwz_cartesian_curvature_metric_and_integration", "tests/numerical/finite_field_reference/test_geometry.py::test_massive_dirac_closed_forms"]
+independent_tests = ["tests/numerical/test_hall_table.py::test_a_k_dependent_change_of_basis_leaves_the_curvature_alone", "tests/numerical/test_openmx_geometry_integrated.py::test_qwz_cartesian_curvature_metric_and_integration", "tests/numerical/finite_field_reference/test_geometry.py::test_massive_dirac_closed_forms"]
 
 [[equations]]
 id = "geometry.band_pair_metric"
@@ -487,7 +487,7 @@ expression = "sigma_ab = -g*(e^2/hbar)*(1e8/V)*(1/N)*sum_k sum_n f_n(k)*Omega_n,
 input_units = "Omega: angstrom^2; V: angstrom^3; E and mu: eV; s1, s2: reciprocal spans in inverse angstrom"
 output_units = "sigma and c_k: S/cm; C: dimensionless"
 assumptions = ["Gamma-origin nodes k_start + sum_i v_i n_i/N_i, upper boundary excluded", "Zero temperature: f = 1 for E < mu (or the lowest occupied_bands levels)", "delta_EF = 1e-6 eV*HARTREE_EV/27.211324570273 + max(1e-8 eV, the model's degeneracy tolerance)"]
-conventions = ["g is the spin degeneracy (2 without spin polarization)", "The sum equals queer.observables.integrated.ahc on the same nodes to the last bit", "A metallic plane's C is the Fermi-sea flux, not a topological invariant"]
+conventions = ["g is the spin degeneracy (2 without spin polarization)", "The sum equals queer.observables.integrated.ahc on the same nodes to rounding", "A metallic plane's C is the Fermi-sea flux, not a topological invariant"]
 canonical = "queer.compat.generator.openmx_steps:hall_rows"
 specialized_backends = ["queer.compat.generator.openmx_steps:hall_factor", "queer.compat.generator.openmx_steps:run_chern", "queer.compat.generator.pyatb_emulation:pyatb_rule_rows"]
 source_references = ["docs/generator_services.md#openmx-steps-of-the-pyatb-counterpart", "https://doi.org/10.1103/RevModPhys.82.1959"]

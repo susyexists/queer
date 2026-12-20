@@ -35,6 +35,7 @@ from queer.io.calculations import (
 )
 from queer.models.openmx import OpenMXModel
 from queer.models.wannier import WannierModel
+from queer.observables import integrated
 from queer.observables.geometry import chern_number
 from queer.observables.integration import integrate_unit_box, quadrature_checkpoint
 from queer.observables.nonlinear import (
@@ -159,16 +160,23 @@ def test_interrupted_local_hall_workflow_resumes_cells_without_recomputation(tmp
             "output": {"results_dir": tmp_path / "results"},
         }
     )
-    original, calls = OpenMXModel.eigenstates, []
+    original = integrated.table_curvatures
 
-    @wraps(original)
-    def interrupt(self, kpoints, **kwargs):
-        calls.append(np.asarray(kpoints).copy())
-        if len(calls) == 4:
-            raise KeyboardInterrupt("injected local cell interruption")
-        return original(self, kpoints, **kwargs)
+    def recorder(cells, interrupted=None):
+        """The batched kernel, noting the nodes of each cell it starts (it runs once per spin channel)."""
 
-    monkeypatch.setattr(OpenMXModel, "eigenstates", interrupt)
+        @wraps(original)
+        def record(table, points, *args):
+            if not cells or not np.array_equal(cells[-1], points):
+                cells.append(np.asarray(points).copy())
+            if len(cells) == interrupted:
+                raise KeyboardInterrupt("injected local cell interruption")
+            return original(table, points, *args)
+
+        return record
+
+    started: list[np.ndarray] = []
+    monkeypatch.setattr(integrated, "table_curvatures", recorder(started, interrupted=2))
     run = tmp_path / "partial"
     with pytest.raises(KeyboardInterrupt, match="injected local cell"):
         run_workflow(config, run_dir=run)
@@ -178,17 +186,12 @@ def test_interrupted_local_hall_workflow_resumes_cells_without_recomputation(tmp
     case, record = next(iter(manifest["cases"].items()))
     artifact = run / record["path"]
     checksum, modified = digest_file(artifact), artifact.stat().st_mtime_ns
-    resumed_calls = []
-
-    @wraps(original)
-    def record_resume(self, kpoints, **kwargs):
-        resumed_calls.append(np.asarray(kpoints).copy())
-        return original(self, kpoints, **kwargs)
-
-    monkeypatch.setattr(OpenMXModel, "eigenstates", record_resume)
+    resumed: list[np.ndarray] = []
+    monkeypatch.setattr(integrated, "table_curvatures", recorder(resumed))
     run_workflow(config, run_dir=run, resume=True)
-    assert len(resumed_calls) == 3
-    assert not any(np.allclose(left, right) for left in calls[:3] for right in resumed_calls)
+    assert len(resumed) == 1 and len(resumed[0]) == 3
+    np.testing.assert_array_equal(resumed[0], started[1])
+    assert not any(np.allclose(left, right) for left in started[0] for right in resumed[0])
     final = json.loads((run / "manifest.json").read_text())
     assert final["status"] == "completed" and final["integration"]["converged"]
     assert final["cases"][case] == record

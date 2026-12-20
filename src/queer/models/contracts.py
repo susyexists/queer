@@ -67,3 +67,18 @@ class GeometryOperators(Protocol):
     def overlap(self, k) -> np.ndarray: ...
     def position(self, k) -> np.ndarray: ...
     def derivatives(self, k, order=1) -> dict[str, Any]: ...
+
+
+_OPERATOR_METHODS = ("hamiltonian", "overlap", "position", "derivatives", "eigenstates")
+
+
+def keeps_operators(model, base) -> bool:
+    """Whether ``model`` evaluates its operators as ``base`` does, with no method of them replaced.
+
+    Only then do the tables that ``base`` stores describe the model at every k-point.
+    """
+    return not any(
+        name in vars(model) or getattr(type(model), name) is not getattr(base, name)
+        for name in _OPERATOR_METHODS
+        if hasattr(base, name)
+    )
