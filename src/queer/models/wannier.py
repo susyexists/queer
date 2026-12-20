@@ -27,7 +27,7 @@ from ..io.wannier import (
     resolve_wannier_files,
 )
 from ..physics.operators import assemble as _assemble
-from ..physics.operators import hermitize_table, positive_translation, table_hermiticity
+from ..physics.operators import hermitian_part, hermitize_table, positive_translation, table_hermiticity
 from ..physics.operators import validate_assembly as _validate_assembly
 from ..physics.validation import NumericalError as NumericalError
 from .contracts import EigenstateBatch
@@ -533,6 +533,11 @@ class WannierModel:
         source is read for its Hamiltonian alone. A named ``win`` file supplies
         the ``unit_cell_cart`` lattice, checked against a TB lattice; an explicit
         WOUT or POSCAR lattice must then agree with it.
+
+        The position matrices of a TB file are finite-difference sums, Hermitian only
+        in the limit of a dense ab-initio mesh. The model takes the Hermitian part of
+        their Fourier sum, as postw90 does; ``metadata["position_antihermitian_max"]``
+        records the largest element (Å) left out. The Hamiltonian must be Hermitian.
         """
         if position not in _POSITION_MODES:
             raise ValueError("position must be auto, full or diagonal")
@@ -609,6 +614,9 @@ class WannierModel:
                 else ("ws_distance" if mapping.use_ws_distance else "standard")
             )
         translations, hopping, position_matrices = normalized_operators(raw, interpolation, mapping)
+        antihermitian = None
+        if position_matrices is not None:
+            position_matrices, antihermitian = hermitian_part(translations, position_matrices)
         poscar_path = None if poscar is None else root / poscar
         lattice = raw.lattice
         if win is not None:
@@ -651,6 +659,8 @@ class WannierModel:
             position=position_matrices,
             fermi_energy=ef,
         )
+        if antihermitian is not None:
+            instance.metadata["position_antihermitian_max"] = antihermitian
         instance.path = root
         instance.hr = Path(hr)
         instance.poscar = None if poscar is None else Path(poscar)

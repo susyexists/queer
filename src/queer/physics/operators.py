@@ -108,3 +108,20 @@ def hermitize_table(translations, matrices):
         vectors = np.concatenate((vectors, np.asarray(added, dtype=np.int64)))
         output = np.concatenate((output, np.asarray(blocks)))
     return vectors, output, added
+
+
+def hermitian_part(translations, matrices):
+    """The table of the Hermitian part of a Fourier sum, and the largest element it leaves out.
+
+    ``sum_R exp(2 pi i k.R) X(R)`` has the Hermitian part ``(X(R) + X(-R)^dagger)/2`` at every
+    real k. Trailing axes are averaged componentwise. A table with an unpaired block is returned
+    as it is (``None`` for the second value): its sum is refused where it is evaluated.
+    """
+    vectors, averaged, added = hermitize_table(translations, matrices)
+    if added:
+        return np.asarray(matrices), None
+    left_out = max(
+        float(np.abs(block - original).max(initial=0.0))
+        for block, original in zip(averaged, matrices, strict=True)
+    )
+    return averaged, left_out

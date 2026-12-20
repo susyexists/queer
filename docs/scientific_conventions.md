@@ -31,6 +31,15 @@ one-of-each-pair table that PythTB builds. On-site imaginary parts above
 PythTB's W90 rules. `from_directory(position=...)` selects TB position matrices
 (`auto`, `full`) or the centres-only diagonal embedding (`diagonal`).
 
+The position matrices of a Wannier90 `_tb.dat` are finite-difference sums and are
+Hermitian only in the limit of a dense ab-initio mesh. `from_directory` takes the
+Hermitian part of their Fourier sum, `(r(R)+r(-R)†)/2` after the degeneracy and
+image weights, which is the operator postw90 integrates
+([source](https://raw.githubusercontent.com/wannier-developers/wannier90/v3.1.0/src/postw90/get_oper.F90)).
+`metadata["position_antihermitian_max"]` is the largest element left out, in Å, and
+`raw_data` keeps the file's numbers. The Hamiltonian gets no such treatment, and a
+model built from arrays must already have Hermitian positions.
+
 The model Fermi energy defines the zero of returned bands. Photoemission's kinetic
 offset and workflow energy shifts are separate explicit parameters. Thermal energy
 is `k_B*T` in eV; zero temperature uses the occupation limit. Broadening and Gaussian
