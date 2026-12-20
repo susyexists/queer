@@ -1,6 +1,6 @@
 # Migration notes
 
-## Unreleased: the anomalous Hall conductivity of a Wannier model as a Generator step
+## QUEER 1.8.9: the anomalous Hall conductivity of a Wannier model as a Generator step
 
 - `QUEER_WANNIER_AHC` (new, QUEER only) integrates `ahc` on the model of a WANNIER run over
   energies around E_F, on meshes refined until the result settles, with the position matrices
