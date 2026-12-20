@@ -13,6 +13,7 @@ from queer.config import config_from_mapping, load_config
 from queer.io.artifacts import digest_file
 from queer.io.openmx import BOHR_ANGSTROM, HARTREE_EV
 from queer.models.openmx import OpenMXModel
+from queer.observables import integrated
 from queer.workflows import render_run, run_workflow
 from queer.workflows.registry import REGISTRY
 
@@ -138,6 +139,7 @@ def test_all_native_registry_workflows_persist_render_and_resume(tmp_path, monke
 
     monkeypatch.setattr(OpenMXModel, "energies", prohibited)
     monkeypatch.setattr(OpenMXModel, "eigenstates", prohibited)
+    monkeypatch.setattr(integrated, "table_curvatures", prohibited)
     run_workflow(config, run_dir=run, resume=True)
     assert artifact.stat().st_mtime_ns == timestamp
     assert digest_file(artifact) == checksum

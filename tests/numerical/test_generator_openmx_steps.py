@@ -94,7 +94,13 @@ def test_the_grid_ahc_is_queers_own_sum_and_pyatbs_layout(tmp_path):
     )
     tensor = np.asarray(native["ahc"])[0]
     sigma = document["ahc"]["sigma_S_cm"]
-    assert sigma["xy"] == [tensor[0, 1]] and sigma["yz"] == [tensor[1, 2]] and sigma["zx"] == [tensor[2, 0]]
+    # The same sum, added up in another order.
+    np.testing.assert_allclose(
+        [sigma["xy"][0], sigma["yz"][0], sigma["zx"][0]],
+        [tensor[0, 1], tensor[1, 2], tensor[2, 0]],
+        rtol=0,
+        atol=1e-12 * abs(tensor[0, 1]),
+    )
     assert abs(sigma["xy"][0]) == pytest.approx(PLATEAU, rel=0.05)
     assert document["ahc"]["convention"] == {
         "requested": "openmx",

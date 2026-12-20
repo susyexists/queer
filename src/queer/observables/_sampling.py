@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from ..execution import ExecutionOptions, execution_session
 from ..models.evaluation import point_execution
+
+# One task per point costs more to hand out than a small model takes to evaluate. A worker gets
+# its share of the points in this many tasks, so the last ones still even out the load.
+TASKS_PER_WORKER = 16
 
 
 def kmesh(grid, k_start=None, k_vectors=None):
@@ -42,27 +48,35 @@ def normalized_weights(points, weights=None):
 def map_points(model, points, function, execution=None):
     """Ordered bounded process evaluation with the shared execution budget."""
     options = (execution or getattr(model, "execution", None) or ExecutionOptions()).resolved()
-    options.bounded_batch_size(1024 * model.nbnd**2)
+    largest = options.bounded_batch_size(1024 * model.nbnd**2)
     inner = ExecutionOptions(
         workers=1,
         batch_size=options.batch_size,
         native_threads=options.native_threads,
         memory_mb=None if options.memory_mb is None else options.memory_mb / options.workers,
     )
+    points = points if isinstance(points, np.ndarray) else list(points)
+    size = min(largest, max(1, math.ceil(len(points) / (TASKS_PER_WORKER * options.workers))))
+    tasks = [(function, points[start : start + size], inner) for start in range(0, len(points), size)]
+    return [value for values in _run_tasks(_evaluate_points, tasks, options) for value in values]
+
+
+def _run_tasks(function, tasks, options):
+    """``function(*task)`` of every task, in order, on the executor of the resolved ``options``."""
     from threadpoolctl import threadpool_limits
 
     if options.workers == 1:
         with threadpool_limits(limits=options.native_threads):
-            return [_evaluate_point(function, point, inner) for point in points]
+            return [function(*task) for task in tasks]
     from joblib import delayed
 
     with execution_session(options) as session:
-        return list(session.parallel()(delayed(_evaluate_point)(function, point, inner) for point in points))
+        return list(session.parallel()(delayed(function)(*task) for task in tasks))
 
 
-def _evaluate_point(function, point, execution):
+def _evaluate_points(function, points, execution):
     with point_execution(execution):
-        return function(point)
+        return [function(point) for point in points]
 
 
 def _weighted_sum(model, points, weight, function, shape, options, bytes_per_point):

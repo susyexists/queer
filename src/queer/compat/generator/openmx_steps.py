@@ -20,8 +20,8 @@ sample the same point (both values are recorded).
 **Integration**, as :func:`~queer.compat.generator.translate_pyatb` translates it:
 
 - Grid with a threshold of 1e30 or more (refinement off): the plain
-  Gamma-origin grid sum, evaluated k-point by k-point with the functions of
-  :func:`~queer.observables.integrated.ahc` (the same sum, to the last bits). The
+  Gamma-origin grid sum with the curvature kernel of
+  :func:`~queer.observables.integrated.ahc` (the same sum, to rounding). The
   per-k curvature gives the flagged set ``F``: the k-points with a level within
   ``delta_EF`` of E_F and, for the direct engine, those with an occupied-empty
   pair (same spin channel) closer than 1e-4 eV, where ``delta_EF = 1e-6 eV *
@@ -91,12 +91,20 @@ from typing import Any
 import numpy as np
 
 from ...execution import ExecutionOptions
-from ...models.evaluation import band_geometry, basis_curvature, reciprocal, spin_degeneracy, volume
+from ...models.evaluation import (
+    band_geometry,
+    basis_curvature,
+    degeneracy_tolerance,
+    reciprocal,
+    spin_degeneracy,
+    volume,
+)
 from ...models.openmx import OpenMXModel
 from ...observables._sampling import kmesh
 from ...observables.integration import SUBGRID_BATCH_POINTS
 from ...physics.constants import E2_H, E_CHARGE, HBAR
 from ...physics.geometry import band_curvatures
+from ...physics.hall import CurvatureTable, table_curvatures
 from ...physics.statistics import occupations
 from .memory import (
     MEMORY_FRACTION,
@@ -222,19 +230,49 @@ def _budget_exhausted(error: RuntimeError) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _gap_across(energies: np.ndarray, occupied: np.ndarray, channels: np.ndarray) -> float:
-    """The smallest empty-minus-occupied gap within one spin channel (inf when none straddles)."""
-    best = math.inf
+def _gap_across(energies: np.ndarray, occupied: np.ndarray, channels: np.ndarray) -> np.ndarray:
+    """Per k-point of ``energies`` (Nk,NB): the smallest empty-minus-occupied gap within one spin
+    channel (inf when none straddles)."""
+    best = np.full(len(energies), math.inf)
     for channel in np.unique(channels):
-        selected = channels == channel
-        below, above = energies[selected & occupied], energies[selected & ~occupied]
-        if len(below) and len(above):
-            best = min(best, float(above.min() - below.max()))
+        levels, filled = energies[:, channels == channel], occupied[:, channels == channel]
+        below = np.where(filled, levels, -math.inf).max(axis=1)
+        best = np.minimum(best, np.where(filled, math.inf, levels).min(axis=1) - below)
     return best
 
 
+def _curvature_vectors(
+    model: Any, engine: str, points: np.ndarray, tables: Sequence[CurvatureTable] | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Energies (Nk,NB) and curvature vectors (Nk,NB,3) in the order of the model's ``band_channels``.
+
+    ``tables`` is the packed model (None: packed here). An empty one is a model
+    that does not pack: its points are evaluated one by one.
+    """
+    nodes = np.asarray(points, float)
+    if tables is None:
+        tables = model.curvature_tables() if hasattr(model, "curvature_tables") else ()
+    if tables:
+        tolerance = degeneracy_tolerance(model)
+        parts = [table_curvatures(table, nodes, tolerance, engine) for table in tables]
+        return np.concatenate([e for e, _ in parts], axis=1), np.concatenate([c for _, c in parts], axis=1)
+    energies = np.empty((len(nodes), model.nbnd))
+    curvatures = np.empty((len(nodes), model.nbnd, 3))
+    for index, point in enumerate(nodes):
+        data = band_geometry(model, point)
+        projected = basis_curvature(model, point, data) if engine == "direct" else None
+        energies[index] = data["energies"]
+        curvatures[index] = _vector(band_curvatures(data, engine, projected))
+    return energies, curvatures
+
+
 def hall_rows(
-    model: Any, mu: float, engine: str, occupied_bands: int | None, points: np.ndarray
+    model: Any,
+    mu: float,
+    engine: str,
+    occupied_bands: int | None,
+    points: np.ndarray,
+    tables: Sequence[CurvatureTable] | None = None,
 ) -> np.ndarray:
     """Per k-point: the occupied curvature tensor (9 entries, Å²) and its occupation facts.
 
@@ -242,47 +280,41 @@ def hall_rows(
     occupation ``E < mu`` (or the lowest ``occupied_bands`` levels); 9 the distance
     of the closest level from ``mu`` (inf for a band count); 10 the smallest
     occupied-empty gap within a spin channel; 11 the occupied count. The tensor
-    is the one :func:`~queer.observables.integrated.ahc` sums.
+    is the one :func:`~queer.observables.integrated.ahc` sums. ``tables`` is
+    ``model.curvature_tables()`` when the caller has it.
     """
-    rows = np.empty((len(points), 12))
-    mus = np.array([float(mu)])
-    for index, point in enumerate(np.asarray(points, float)):
-        data = band_geometry(model, point)
-        projected = basis_curvature(model, point, data) if engine == "direct" else None
-        curvature = band_curvatures(data, engine, projected)
-        energies = np.asarray(data["energies"], float)
-        if occupied_bands is None:
-            weights = occupations(energies[:, None], mus[None], 0.0)
-            occupied = energies < mu
-            closest = float(np.min(np.abs(energies - mu)))
-        else:
-            occupied = np.zeros(len(energies), bool)
-            occupied[np.argsort(energies, kind="stable")[: int(occupied_bands)]] = True
-            weights = occupied.astype(float)[:, None]
-            closest = math.inf
-        tensor = np.einsum("nm,nab->mab", weights, curvature)
-        rows[index, :9] = tensor.ravel()
-        rows[index, 9] = closest
-        rows[index, 10] = _gap_across(energies, occupied, np.asarray(data["band_channels"]))
-        rows[index, 11] = float(occupied.sum())
+    energies, curvatures = _curvature_vectors(model, engine, points, tables)
+    rows = np.empty((len(energies), 12))
+    if occupied_bands is None:
+        occupied = occupations(energies, float(mu), 0.0) > 0
+        rows[:, 9] = np.abs(energies - mu).min(axis=1)
+    else:
+        occupied = np.zeros(energies.shape, bool)
+        lowest = np.argsort(energies, axis=1, kind="stable")[:, : int(occupied_bands)]
+        np.put_along_axis(occupied, lowest, True, axis=1)
+        rows[:, 9] = math.inf
+    vectors = np.einsum("kn,kna->ka", occupied.astype(float), curvatures)
+    rows[:, :9] = 0.0
+    for axis, (a, b) in enumerate(((1, 2), (2, 0), (0, 1))):
+        rows[:, 3 * a + b], rows[:, 3 * b + a] = vectors[:, axis], -vectors[:, axis]
+    rows[:, 10] = _gap_across(energies, occupied, np.asarray(model.band_channels))
+    rows[:, 11] = occupied.sum(axis=1)
     return rows
 
 
-def fermi_sea_sum(model: Any, mus: Any, engine: str, points: np.ndarray) -> np.ndarray:
+def fermi_sea_sum(
+    model: Any, mus: Any, engine: str, points: np.ndarray, tables: Sequence[CurvatureTable] | None = None
+) -> np.ndarray:
     """The occupied curvature vectors ``(Omega_yz, Omega_zx, Omega_xy)`` (Å²) summed over ``points``,
     per energy of ``mus``.
 
     A level is occupied below each energy (``E < mu``, the count an FHS plaquette
-    vertex takes); the curvature is :func:`hall_rows`'s for ``engine``.
+    vertex takes); the curvature and ``tables`` are :func:`hall_rows`'s for ``engine``.
     """
-    potentials = np.asarray(mus, float)
-    total = np.zeros((len(potentials), 3))
-    for point in np.asarray(points, float):
-        data = band_geometry(model, point)
-        projected = basis_curvature(model, point, data) if engine == "direct" else None
-        curvature = band_curvatures(data, engine, projected)
-        weights = occupations(np.asarray(data["energies"], float)[:, None], potentials[None], 0.0)
-        total += _vector(np.einsum("nm,nab->mab", weights, curvature))
+    energies, curvatures = _curvature_vectors(model, engine, points, tables)
+    total = np.empty((len(np.asarray(mus, float)), 3))
+    for index, mu in enumerate(np.asarray(mus, float)):
+        total[index] = np.einsum("kn,kna->a", occupations(energies, mu, 0.0), curvatures)
     return total
 
 
@@ -536,7 +568,8 @@ class OpenMXStepContext:
     ) -> np.ndarray:
         """:func:`hall_rows` of every point, in order, on the planned processes (``options`` when given)."""
         options = self.options(stage, model, len(points)) if options is None else options
-        function = functools.partial(hall_rows, model, self.mu, engine, occupied_bands)
+        tables = model.curvature_tables()
+        function = functools.partial(hall_rows, model, self.mu, engine, occupied_bands, tables=tables)
         parts = pmap(function, chunks(points, options.batch_size), options)
         return np.concatenate(parts, axis=0) if parts else np.empty((0, 12))
 
@@ -1095,7 +1128,8 @@ def _fermi_sea_check(
     }
     nodes = kmesh(grid)
     options = context.options("AHC FHS Fermi-sea check", model, len(nodes))
-    function = functools.partial(fermi_sea_sum, model, mus, FERMI_SEA_ENGINE)
+    tables = model.curvature_tables()
+    function = functools.partial(fermi_sea_sum, model, mus, FERMI_SEA_ENGINE, tables=tables)
     try:
         parts = pmap(function, chunks(nodes, options.batch_size), options)
     except ValueError as error:

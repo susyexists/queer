@@ -7,17 +7,28 @@ localized-orbital space. All energies and chemical potentials are absolute eV.
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
 from scipy.special import entr
 
-from ..models.evaluation import band_geometry, cell, reciprocal, spin_degeneracy, states, volume
+from ..execution import ExecutionOptions
+from ..models.evaluation import (
+    band_geometry,
+    cell,
+    degeneracy_tolerance,
+    reciprocal,
+    spin_degeneracy,
+    states,
+    volume,
+)
 from ..models.evaluation import chemical_potentials as _mus
 from ..physics.constants import E2_H, E_CHARGE, HBAR, KB_EV
 from ..physics.geometry import energy_blocks, velocity_products
+from ..physics.hall import BATCH_BYTES, point_bytes, table_curvatures
 from ..physics.statistics import fermi_derivative, occupations
-from ._sampling import kmesh, map_points, normalized_weights
+from ._sampling import _run_tasks, kmesh, map_points, normalized_weights
 from .geometry import _curvatures, _flux_diagnostics, _plaquette, _result
 
 
@@ -82,6 +93,59 @@ def _scan_result(name, mus, values, unit, **metadata):
         name,
         energy_reference="absolute",
         **metadata,
+    )
+
+
+def _hall_task(tables, mus, temperature, tolerance, engine, points, weights):
+    """Occupied curvature vectors (Nk,Nmu,3) in Angstrom^2, or their ``weights`` sum (Nmu,3)."""
+    occupied = np.zeros((len(points), len(mus), 3))
+    for table in tables:
+        energies, curvatures = table_curvatures(table, points, tolerance, engine)
+        f = occupations(energies[:, :, None], mus[None, None], temperature)
+        occupied += np.matmul(f.swapaxes(1, 2), curvatures)
+    return occupied if weights is None else np.tensordot(weights, occupied, axes=(0, 0))
+
+
+def _hall_samplers(model, mus, temperature, engine, execution):
+    """The occupied curvature (Angstrom^2) as ``sample(points)`` (Nk,Nmu,3,3) and ``total(points, weights)``.
+
+    A model that packs into tables is summed in batches of k-points, and ``total`` then
+    keeps one tensor per task. Any other model is evaluated point by point.
+    """
+    tables = model.curvature_tables() if hasattr(model, "curvature_tables") else ()
+    if not tables:
+
+        def at(k):
+            data = band_geometry(model, k)
+            curvature = _curvatures(model, k, data, engine)
+            f = occupations(data["energies"][:, None], mus[None], temperature)
+            return np.einsum("nm,nab->mab", f, curvature)
+
+        def sample(points):
+            return np.asarray(map_points(model, points, at, execution))
+
+        return sample, lambda points, weights: np.einsum("k,kmab->mab", weights, sample(points))
+
+    options = (execution or getattr(model, "execution", None) or ExecutionOptions()).resolved()
+    per_point = max(point_bytes(table) + 8 * len(mus) * (table.n_bands + 6) for table in tables)
+    largest = min(options.bounded_batch_size(per_point), max(1, BATCH_BYTES // per_point))
+    settings = (tables, mus, temperature, degeneracy_tolerance(model), engine)
+
+    def run(points, weights):
+        size = min(largest, max(1, math.ceil(len(points) / options.workers)))
+        tasks = [
+            (
+                *settings,
+                points[start : start + size],
+                None if weights is None else weights[start : start + size],
+            )
+            for start in range(0, len(points), size)
+        ]
+        return _run_tasks(_hall_task, tasks, options)
+
+    return (
+        lambda points: _tensor(np.concatenate(run(points, None))),
+        lambda points, weights: _tensor(np.sum(run(points, weights), axis=0)),
     )
 
 
@@ -218,20 +282,14 @@ def ahc(
         values = _tensor(vector)
     elif engine in {"direct", "kubo"}:
         points, weight = _mesh(grid, kpoints, weights)
-
-        def at(k):
-            data = band_geometry(model, k)
-            curvature = _curvatures(model, k, data, engine)
-            f = occupations(data["energies"][:, None], mus[None], temperature)
-            return np.einsum("nm,nab->mab", f, curvature)
-
+        sample, total = _hall_samplers(model, mus, temperature, engine, execution)
         factor = -degeneracy * E_CHARGE**2 / HBAR * measure
         if local:
             local_controls = dict(controls)
             if controls.get("threshold_quantity") == "curvature":
                 local_controls["threshold"] = controls.get("threshold", 50.0) * abs(factor) * np.sqrt(2)
             integral = integrate_unit_box(
-                lambda points: factor * np.asarray(map_points(model, points, at, execution)),
+                lambda points: factor * sample(points),
                 grid,
                 local_controls,
                 namespace="ahc",
@@ -242,9 +300,7 @@ def ahc(
             values = integral.value
             diagnostics["integration"] = integral.metadata
         else:
-            values = factor * np.einsum(
-                "k,kmab->mab", weight, np.asarray(map_points(model, points, at, execution))
-            )
+            values = factor * total(points, weight)
     else:
         raise ValueError("Hall engine must be 'direct', 'kubo', or 'fhs'")
     values = _sheet_tensor(values, model, dimension, plane, antisymmetric=True)

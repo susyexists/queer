@@ -1,11 +1,19 @@
 # Migration notes
 
-## Unreleased: Wannier90 files as they are written
+## Unreleased: the anomalous Hall conductivity, batched
 
 - `WannierModel.from_directory` accepts the positions of a Wannier90 `_tb.dat` as they are
   written: it takes the Hermitian part of their Fourier sum, as postw90 does. Every such
   file used to load and then stop at the first k-point with `Non-Hermitian Hamiltonian`.
   Positions that were already Hermitian keep their values.
+- `ahc` with the direct or Kubo engine sums Wannier and OpenMX models in batches of k-points,
+  and so do `QUEER_AHC` and the direct and Kubo engines of `QUEER_CHERN_NUMBER`. Values agree
+  with the point-by-point evaluation to rounding, no longer to the last bit, and a mesh no
+  longer keeps one tensor per k-point in memory. A subclass that replaces an operator method
+  (`hamiltonian`, `overlap`, `position`, `derivatives`, `eigenstates`), and a model whose
+  operators are not Hermitian, are still evaluated point by point.
+- Every observable that maps k-points over processes hands them out in chunks instead of
+  one by one. Values and their order are unchanged.
 - `read_tb` and `read_wsvec` read plainly written records at once. Any other record, and
   every error message, still comes from the line-by-line reader. A wrong image line of a
   `_wsvec.dat` is now named by its own line number, not by that of its record's first image.
