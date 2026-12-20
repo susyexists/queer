@@ -1,6 +1,6 @@
 # Migration notes
 
-## Unreleased: the anomalous Hall conductivity, batched
+## QUEER 1.8.8: the anomalous Hall conductivity in batches of k-points
 
 - `WannierModel.from_directory` accepts the positions of a Wannier90 `_tb.dat` as they are
   written: it takes the Hermitian part of their Fourier sum, as postw90 does. Every such
