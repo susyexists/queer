@@ -1,6 +1,6 @@
 # Migration notes
 
-## Unreleased: Hall meshes refined where the error is
+## QUEER 1.8.11: Hall meshes refined where the error is
 
 - `QUEER_WANNIER_AHC` splits the cells of each mesh that hold the largest errors, by the new
   `queer.observables.hall_refinement.refined_hall`. The meshes, the tolerances and the energies

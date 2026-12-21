@@ -8,7 +8,7 @@ from types import ModuleType as _ModuleType
 try:
     __version__ = version("queer")
 except PackageNotFoundError:
-    __version__ = "1.8.10"
+    __version__ = "1.8.11"
 
 _EXPORTS = {
     "CapabilityError": (".capabilities", "CapabilityError"),
