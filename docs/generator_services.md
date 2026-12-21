@@ -907,7 +907,8 @@ python -m queer generator run --step QUEER_WANNIER_AHC --params queer_params.jso
 - `position_operator` `auto` takes the position matrices of `wannier90_tb.dat` when the
   file is staged, else the Wannier centres alone with the warning
   `position_diagonal_only`; `full` refuses to run without the file. The file must agree
-  with `_hr.dat` and `_centres.xyz` (`queer_position_mismatch` otherwise). Its H, which
+  with `_hr.dat` and, along the periodic directions, with `_centres.xyz`
+  (`queer_position_mismatch` otherwise). Its H, which
   `_hr.dat` rounds to 1e-6 eV, is used with it, and the Hermitian part of its positions, as
   postw90 does. Hopping cutoffs need the centres alone.
 - `ws_correction` `auto` is Wannier90's own rule in this step: the images of `_wsvec.dat`, or
@@ -917,23 +918,31 @@ python -m queer generator run --step QUEER_WANNIER_AHC --params queer_params.jso
   WannierTools reads no `_wsvec.dat` and no position matrices.
 - The first Gamma-origin mesh has points at most `ahc_mesh_spacing_invA` (0.1) apart. Each
   refinement halves the spacing, at most `ahc_max_refinements` (4) times.
+- On every mesh the cells with the largest errors are split into three along each axis, again
+  and again, until the estimated error near E_F is a third of the tolerance or the splits cost
+  as many points as the next mesh would, or 3e7. A cell's error has two parts, neither with a number to
+  choose for a material: the step of the integrand to the neighbouring points, `V dF / sqrt(12)`,
+  as across a Fermi surface or a curvature peak; and what a band crossing hidden inside the cell
+  could carry, half a conductance quantum per plane, wherever the band velocities at the point let
+  a gap close before the cell ends (the scale postw90's adaptive smearing uses).
+  `ahc_local_refinement` `false` leaves the meshes uniform, for a comparison with another
+  code on the same mesh.
 - `status` is `converged` when the last halving changed every component, at every energy
   within 0.05 eV of E_F, by at most `ahc_tolerance_S_cm` (1; `ahc_tolerance_e2_h`, 0.01,
   for a layer) or `ahc_tolerance_rel` (0.01) of the largest component at E_F, whichever is
-  larger. Otherwise it is `not_converged`, with the reason and the warning
-  `ahc_unconverged`: the refinements ran out, the next mesh has over 3e7 points, or it would
-  not fit in `time_budget_s`. The job still ends `ok`, so read the status.
-- The agreement of two meshes is evidence, not a bound: a crossing very close to E_F that
-  both meshes miss does not show.
-- A metal with crossings near E_F often ends `not_converged`: uniform meshes settle slowly
-  there, and `ahc_temperature_K` helps only a little. The change of the last halving is then
-  the error to quote. One star of k-points at a tiny avoided crossing can also give components
-  that symmetry forbids; they shrink with the mesh.
+  larger, and `error_estimate` is below that too. Otherwise it is `not_converged`, with the
+  reason and the warning `ahc_unconverged`: the refinements ran out, the next mesh has over
+  3e7 points, or it would not fit in `time_budget_s`. The job still ends `ok`, so read the status.
+- Two meshes can agree and both miss a crossing between their points, and with it up to half a
+  quantum per plane. That is why the estimate counts too, also with `ahc_local_refinement` off.
+- Only the energies within 0.05 eV of E_F steer the splits and the verdict. Farther away
+  `change_last_halving` tells what the last halving did.
 - `ahc_without_spin_orbit` marks a model whose Wannier functions are not spinors.
 
 The `ahc` block holds sigma_yz, sigma_zx and sigma_xy in S/cm for a 3D model, and for a
 layer the sheet conductance about its normal in e^2/h, with the change of the last halving
-at every energy; `integration` lists every mesh with its values and time. `Out/ahc.dat` is
+at every energy; `integration` lists every mesh with its values, time, estimated error, points
+and split cells. `Out/ahc.dat` is
 rewritten after every mesh, and `Out/ahc.png` shows the scan with that change as a band.
 The sign is `sigma_ab = -(e^2/hbar) int f Omega_ab d^3k/(2 pi)^3`, as postw90 writes it.
 

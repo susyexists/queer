@@ -1,5 +1,22 @@
 # Migration notes
 
+## Unreleased: Hall meshes refined where the error is
+
+- `QUEER_WANNIER_AHC` splits the cells of each mesh that hold the largest errors, by the new
+  `queer.observables.hall_refinement.refined_hall`. The meshes, the tolerances and the energies
+  that decide are the ones it had; a mesh now costs up to as many points as the next one, and
+  fewer meshes are needed. `ahc_local_refinement` `false` gives the uniform meshes of 1.8.9
+  and 1.8.10.
+- `converged` also asks for an estimated error below the tolerance. Until now two uniform meshes
+  that agreed were enough, and both could miss a narrow curvature peak between their points: a
+  gapped layer of conductance 1 e^2/h with a 4 meV gap could end `converged` at 0.6.
+- The `ahc` block gains `error_estimate`, and the levels of `integration` gain `error_estimate`,
+  `refined_cells` and `refinement_depth`; `points` counts the points of the splits too.
+- A film whose middle sits half-way up the cell no longer stops with `queer_position_mismatch`:
+  the positions of `wannier90_tb.dat` are held to the centres along the periodic directions only.
+  Across the film Wannier90 leaves them undefined there, and the Hall conductivity never reads them.
+- `queer.physics.hall.table_bands` returns the band velocities with the energies and curvatures.
+
 ## QUEER 1.8.10: hop images by the atoms, Landau-Zener readouts per band
 
 **Every Wannier step gives other numbers between the k-points of its run.** The default
@@ -69,6 +86,7 @@ more file and has one new setting and one new option:
   `conventions.metric_dipole` and `quadrature.dk_induced` are new options. Default
   calls are unchanged. Preparation caches of earlier versions are not reused, as after
   any change of the engine's sources.
+
 
 ## QUEER 1.8.9: the anomalous Hall conductivity of a Wannier model as a Generator step
 

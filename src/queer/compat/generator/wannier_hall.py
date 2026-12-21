@@ -12,15 +12,20 @@
 - **Hops.** Each is shared among the supercell images wannier90 itself chose, from its
   ``_wsvec.dat`` or recomputed by its rule, so that postw90 and WannierBerri integrate
   the same model (:attr:`~queer.compat.generator.wannier_steps.WannierStepContext.image_rule`).
-- **Convergence.** The first Gamma-origin mesh has the spacing
-  ``ahc_mesh_spacing_invA``; each refinement halves it, at most ``ahc_max_refinements``
-  times. The step is ``converged`` when the last halving changed every component, at
-  every energy within :data:`NEIGHBOURHOOD_EV` of E_F, by no more than the tolerance:
+- **Meshes.** The first Gamma-origin mesh has the spacing ``ahc_mesh_spacing_invA``; each
+  refinement halves it, at most ``ahc_max_refinements`` times. On every mesh the cells with
+  the largest errors are split (:func:`~queer.observables.hall_refinement.refined_hall`)
+  until the estimated error near E_F is a third of the tolerance, the mesh of half the
+  spacing would cost no more, or the splits have :data:`MAX_MESH_POINTS` points.
+  ``ahc_local_refinement`` off leaves the meshes uniform.
+- **Convergence.** The step is ``converged`` when the last halving changed every component,
+  at every energy within :data:`NEIGHBOURHOOD_EV` of E_F, by no more than the tolerance,
   ``ahc_tolerance_S_cm`` (``ahc_tolerance_e2_h`` for a layer) or ``ahc_tolerance_rel``
-  times the largest component at E_F, whichever is larger. A mesh that would not fit
-  in the time budget is not started. Without convergence the status is
-  ``not_converged``, with the reason and the warning ``ahc_unconverged``; the result
-  is then the finest mesh's.
+  times the largest component at E_F, whichever is larger, and the estimated error is
+  below it too. Two meshes can agree and both miss a crossing between their points; the
+  estimate counts what such a crossing could carry. A mesh that would not fit in the time
+  budget is not started. Without convergence the status is ``not_converged``, with the
+  reason and the warning ``ahc_unconverged``; the result is then the finest mesh's.
 
 A 3D model gives the vector (sigma_yz, sigma_zx, sigma_xy) in S/cm; a model periodic in
 two directions gives the sheet conductance about its layer normal in e^2/h. The step
@@ -39,8 +44,7 @@ import numpy as np
 from ...geometry.lattice import reciprocal_lattice
 from ...io.wannier import read_tb
 from ...models.wannier import WannierModel
-from ...observables.integrated import ahc
-from ...physics.constants import E2_H
+from ...observables.hall_refinement import refined_hall
 from ...physics.operators import hermitian_part
 from ...physics.validation import NumericalError
 from .plots import new_figure, save_figure
@@ -65,10 +69,14 @@ COMPONENTS = ("yz", "zx", "xy")
 # The energies around E_F whose change decides the convergence: one energy can agree by chance.
 NEIGHBOURHOOD_EV = 0.05
 MAX_ENERGIES = 2001
-# The points of one mesh are held at once, 32 bytes each with their weights.
+# The points of one mesh are held at once, and so are those its splits add: at most this many of either,
+# as splitting takes up to 1 kB a point.
 MAX_MESH_POINTS = 30_000_000
 # Matrices of n_orb^2 a k-point holds at once in the batched curvature.
 MATRICES_PER_K = 24
+# The estimated error to reach on a mesh, as a share of the tolerance: the errors of the two
+# meshes that are compared then stay below half of it together.
+ERROR_SHARE = 1.0 / 3.0
 # What a mesh may cost beyond the time its number of points predicts.
 TIME_MARGIN = 1.2
 # The checks of the position file, as the quantum-geometry step makes them.
@@ -149,9 +157,14 @@ def tb_operators(context: WannierStepContext) -> tuple[np.ndarray, np.ndarray, d
         raise mismatch("a translation has no opposite one")
     home = int(np.flatnonzero(~translations.any(axis=1))[0])
     diagonal = np.arange(context.n_orb)
-    # wannier90 may move a centre by a lattice vector between its files.
+    # wannier90 may move a centre by a lattice vector between its files. Across an open direction its
+    # single k-plane leaves the phase of an orbital near half the cell undefined, and no k-derivative
+    # reads that component: only the periodic directions are compared.
     shift = (positions[home][diagonal, diagonal].real - context.centres) @ np.linalg.inv(context.lattice)
-    centre_error = float(np.abs((shift - np.round(shift)) @ context.lattice).max())
+    shift -= np.round(shift)
+    open_axes = [axis for axis in range(3) if axis not in context.periodic]
+    shift[:, open_axes] = 0.0
+    centre_error = float(np.abs(shift @ context.lattice).max())
     if centre_error > TB_CENTRE_TOLERANCE_A:
         raise mismatch(f"r_ii(0) differs from the Wannier centres by {centre_error:.3g} A")
     largest = 0.0
@@ -257,11 +270,6 @@ class _Quantity:
         )
         self.relative = float(params.get("ahc_tolerance_rel", 0.01))
 
-    def values(self, tensor: np.ndarray) -> np.ndarray:
-        """(Nmu,3) or (Nmu,1) from the Hall tensors (Nmu,3,3) of :func:`ahc`."""
-        vector = np.stack([tensor[:, 1, 2], tensor[:, 2, 0], tensor[:, 0, 1]], axis=1)
-        return vector if self.bulk else (vector @ self.normal)[:, None] / E2_H
-
     def tolerance(self, at_fermi: np.ndarray) -> float:
         return max(self.absolute, self.relative * float(np.abs(at_fermi).max()))
 
@@ -298,6 +306,7 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
     temperature = float(params.driver_value("ahc_temperature_K", 0.0) or 0.0)
     near = np.abs(offsets) <= NEIGHBOURHOOD_EV + 1e-9
     refinements = int(params.get("ahc_max_refinements", 4))
+    local = bool(params.get("ahc_local_refinement", True))
     mesh = first_mesh(context, float(params.driver_value("ahc_mesh_spacing_invA", 0.1)))
     growth = 2 ** len(context.periodic)
     if math.prod(mesh) > MAX_MESH_POINTS:
@@ -307,7 +316,7 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
         )
     levels: list[dict[str, Any]] = []
     values = previous = None
-    change = tolerance = None
+    change = tolerance = error = None
     reason = None
     target = record.workspace / DATA_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -316,25 +325,32 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
         begun = time.time()
         execution = context.parallel(f"AHC {'x'.join(map(str, mesh))}", MATRICES_PER_K, points)
         try:
-            result = ahc(
+            result = refined_hall(
                 model,
-                grid=mesh,
-                chemical_potentials=mus,
+                mesh,
+                mus,
+                target=lambda values: ERROR_SHARE * quantity.tolerance(values[zero]),
+                probes=np.flatnonzero(near),
+                max_refined_points=min((growth - 1) * points, MAX_MESH_POINTS) if local else 0,
                 temperature_kelvin=temperature,
-                engine="direct",
                 dimension=quantity.dimension,
                 plane=quantity.plane,
                 execution=execution,
+                deadline=started + budget if budget else None,
             )
-        except (NumericalError, np.linalg.LinAlgError) as error:
-            raise RunnerError(ERR_NUMERICAL, f"the Hall integration failed: {error}") from error
-        previous, values = values, quantity.values(np.asarray(result["ahc"]))
+        except (NumericalError, np.linalg.LinAlgError) as failure:
+            raise RunnerError(ERR_NUMERICAL, f"the Hall integration failed: {failure}") from failure
+        previous, values = values, result.values
+        error = float(result.error.max())
         seconds = time.time() - begun
         level: dict[str, Any] = {
             "mesh": list(mesh),
-            "points": points,
+            "points": result.points,
+            "refined_cells": result.refined_cells,
+            "refinement_depth": result.depth,
             "seconds": round(seconds, 2),
             "at_fermi": dict(zip(quantity.names, values[zero].tolist(), strict=True)),
+            "error_estimate": error,
         }
         if previous is not None:
             change = np.abs(values - previous).max(axis=1)
@@ -346,15 +362,19 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
         context.log(
             f"AHC {'x'.join(map(str, mesh))}: {np.round(values[zero], 4).tolist()} {quantity.units} at E_F"
             + ("" if change is None else f", change near E_F {float(change[near].max()):.3g}")
+            + f", estimated error {error:.2g}; {result.points} points, {result.refined_cells} cells split"
             + f" ({seconds:.1f}s)"
         )
-        if change is not None and tolerance is not None and change[near].max() <= tolerance:
+        if change is not None and tolerance is not None and max(change[near].max(), error) <= tolerance:
             break
         if len(levels) > refinements:
             reason = f"the mesh limit was reached (ahc_max_refinements = {refinements})"
         elif points * growth > MAX_MESH_POINTS:
             reason = f"the next mesh has more than {MAX_MESH_POINTS} k-points"
-        elif budget and time.time() - started + TIME_MARGIN * growth * seconds > budget:
+        elif (
+            budget
+            and time.time() - started + TIME_MARGIN * growth * seconds * points / result.points > budget
+        ):
             reason = f"the next mesh does not fit in the time budget ({budget:.0f} s)"
         if reason is not None:
             break
@@ -366,7 +386,8 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
         )
         record.warn(
             WARN_AHC_UNCONVERGED,
-            f"the Hall conductivity near E_F has not settled: {last} {quantity.units}; {reason}",
+            f"the Hall conductivity near E_F has not settled: {last} {quantity.units}, "
+            f"its estimated error is {error:.3g}; {reason}",
         )
     assert values is not None
     at_fermi = dict(zip(quantity.names, values[zero].tolist(), strict=True))
@@ -382,6 +403,7 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
         "components": list(quantity.names),
         quantity.key: {name: values[:, i].tolist() for i, name in enumerate(quantity.names)},
         "change_last_halving": None if change is None else change.tolist(),
+        "error_estimate": error,
         "at_fermi": at_fermi if quantity.bulk else None,
         "at_fermi_e2_h": None if quantity.bulk else at_fermi["sheet"],
         "layer_normal": None if quantity.bulk else quantity.normal.tolist(),
@@ -393,6 +415,7 @@ def run_wannier_ahc(context: WannierStepContext) -> None:
         "points": levels[-1]["points"],
         "mesh": levels[-1]["mesh"],
         "refinement": f"{len(levels) - 1} halvings of the first mesh",
+        "local_refinement": local,
         "levels": levels,
         "neighbourhood_eV": NEIGHBOURHOOD_EV,
         "tolerance_absolute": quantity.absolute,

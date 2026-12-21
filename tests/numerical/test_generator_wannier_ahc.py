@@ -13,11 +13,12 @@ import pytest
 from numpy.testing import assert_allclose
 from qgeom_models import position_table
 from test_generator_wannier_steps import write_wsvec
-from tight_binding_models import haldane
+from tight_binding_models import haldane, qwz
 from wannier90_files import Wannier90Job
 from wannier90_tb import write_tb
 from weyl_models import two_node
 
+from queer.compat.generator import wannier_hall
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import run
 from queer.io.wannier import WannierData, normalized_hopping, recompute_wsvec
@@ -105,7 +106,12 @@ def test_the_position_matrices_of_the_run_enter_the_curvature(tmp_path):
     # Wannier90 writes _hr.dat with six decimals: H must come from the file that keeps its digits.
     rounded = re.sub(r"-?\d+\.\d{10}", lambda x: f"{float(x[0]):.6f}", job.hr_text())
     (tmp_path / "wannier90_hr.dat").write_text(rounded)
-    settings = {"ahc_mesh_spacing_invA": 0.8, "ahc_max_refinements": 1, "ahc_energy_range_eV": [0, 0.1]}
+    settings = {
+        "ahc_mesh_spacing_invA": 0.8,
+        "ahc_max_refinements": 1,
+        "ahc_energy_range_eV": [0, 0.1],
+        "ahc_local_refinement": False,
+    }
     code, document = run_step(tmp_path, position_operator="full", **settings)
     assert code == EXIT_OK, document.get("error")
     block = document["ahc"]
@@ -123,6 +129,30 @@ def test_the_position_matrices_of_the_run_enter_the_curvature(tmp_path):
     assert np.abs(np.asarray(centred["ahc"]["sigma_S_cm"]["xy"]) - got[:, 2]).max() > 1e-3 * np.abs(got).max()
 
 
+def test_the_position_across_a_layer_is_not_held_to_the_centres(tmp_path):
+    # The z phase of an orbital half a cell up is undefined: Wannier90 averages +c/2 and -c/2 over k.
+    centres = np.array([[0.0, 0.0, 0.5], [1 / 3, 1 / 3, 0.5]]) @ LAYER.lattice
+    layer = WannierModel(
+        LAYER.translations, LAYER.hopping_matrices, lattice=LAYER.lattice, centres=centres, fermi_energy=0.0
+    )
+    raw = position_table(np.random.default_rng(7), layer.translations, centres, scale=0.05)
+    home = int(np.flatnonzero(~layer.translations.any(axis=1))[0])
+    settings = {"position_operator": "full", "ahc_energy_range_eV": [-1, 1], "ahc_energy_step_meV": 100}
+    values = []
+    for across, along in ((0.0, 0.0), (0.37, 0.0), (0.0, 0.01)):
+        written = raw.copy()
+        written[home, 0, 0] += np.array([along, 0, across]) @ LAYER.lattice
+        stage(tmp_path, layer, positions=written)
+        code, document = run_step(tmp_path, **settings)
+        if along:
+            assert code == EXIT_FAILED and document["error"]["code"] == "queer_position_mismatch"
+        else:
+            assert code == EXIT_OK, document.get("error")
+            assert document["ahc"]["position"]["checks"]["centres_max_A"] < 1e-6
+            values.append(document["ahc"]["sigma_e2_h"]["sheet"])
+    assert values[0] == values[1]
+
+
 @pytest.mark.parametrize("wsvec", [True, False])
 def test_the_hops_are_placed_by_the_rule_of_wannier90(tmp_path, wsvec):
     # The functions sit off the atoms: another rule than wannier90's would move the hops.
@@ -134,7 +164,12 @@ def test_the_hops_are_placed_by_the_rule_of_wannier90(tmp_path, wsvec):
     images = recompute_wsvec(data, job.centres, job.lattice, job.mp_grid)
     if wsvec:
         write_wsvec(tmp_path, job, job.lattice)
-    settings = {"ahc_mesh_spacing_invA": 0.5, "ahc_max_refinements": 1, "ahc_energy_range_eV": [-1, 1]}
+    settings = {
+        "ahc_mesh_spacing_invA": 0.5,
+        "ahc_max_refinements": 1,
+        "ahc_energy_range_eV": [-1, 1],
+        "ahc_local_refinement": False,
+    }
     values = {}
     for rule in ("auto", "off"):
         code, document = run_step(tmp_path, ws_correction=rule, ahc_energy_step_meV=100, **settings)
@@ -203,3 +238,42 @@ def test_a_model_without_spin_orbit_coupling_is_flagged(tmp_path):
     stage(tmp_path, two_node(), spinors=False)
     code, document = run_step(tmp_path, ahc_mesh_spacing_invA=1.0, ahc_max_refinements=1)
     assert code == EXIT_OK and "ahc_without_spin_orbit" in document["warning_codes"]
+
+
+def test_a_narrow_peak_is_found_and_the_uniform_mesh_does_not_pretend(tmp_path):
+    # A 4 meV gap at a point no mesh holds: conductance 1, a peak 2e-3 of the zone wide.
+    model = qwz(2.0 - 2e-3, lattice=np.diag([4.0, 4.0, 20.0]), centres=np.zeros((2, 3)))
+    phase = np.exp(-2j * np.pi * (model.translations @ np.array([0.123, 0.377, 0.0])))
+    hidden = WannierModel(
+        model.translations,
+        model.hopping_matrices * phase[:, None, None],
+        lattice=model.lattice,
+        centres=model.centres,
+    )
+    stage(tmp_path, hidden)
+    # E_F alone decides: with 10 meV steps every other energy lies outside the gap.
+    code, document = run_step(tmp_path, ahc_energy_range_eV=[-0.1, 0.1])
+    assert code == EXIT_OK, document.get("error")
+    block, integration = document["ahc"], document["integration"]
+    assert block["status"] == "converged" and abs(block["at_fermi_e2_h"]) == pytest.approx(1.0, abs=0.01)
+    assert integration["local_refinement"] is True and block["error_estimate"] <= 0.01
+    last = integration["levels"][-1]
+    assert last["refinement_depth"] >= 3 and last["points"] > np.prod(last["mesh"])
+    code, document = run_step(tmp_path, ahc_energy_range_eV=[-0.1, 0.1], ahc_local_refinement=False)
+    assert code == EXIT_OK
+    assert document["ahc"]["status"] == "not_converged"
+    assert abs(abs(document["ahc"]["at_fermi_e2_h"]) - 1.0) > 0.1
+
+
+def test_the_splits_of_a_mesh_are_bounded_like_the_mesh(tmp_path, monkeypatch):
+    # A tolerance no mesh reaches: only the bound stops the splits.
+    monkeypatch.setattr(wannier_hall, "MAX_MESH_POINTS", 400)
+    stage(tmp_path, LAYER)
+    code, document = run_step(
+        tmp_path, ahc_mesh_spacing_invA=0.4, ahc_tolerance_e2_h=1e-9, ahc_tolerance_rel=0
+    )
+    assert code == EXIT_OK, document.get("error")
+    (level,) = document["integration"]["levels"]
+    mesh = int(np.prod(level["mesh"]))
+    assert mesh <= 400 < 3 * mesh and mesh < level["points"] <= mesh + 400
+    assert document["ahc"]["status"] == "not_converged"

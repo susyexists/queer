@@ -278,11 +278,19 @@ def table_curvatures(
     Pairs of bands within ``degeneracy_tol`` carry no coefficient derivative: sum complete,
     equally occupied blocks, as with :func:`~queer.physics.geometry.band_curvatures`.
     """
+    return table_bands(table, points, degeneracy_tol, engine)[:2]
+
+
+def table_bands(
+    table: CurvatureTable, points: np.ndarray, degeneracy_tol: float, engine: str = "direct"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """:func:`table_curvatures` with the band velocities dE/dk (Nk,NB,3) in eV Angstrom."""
     if engine not in {"direct", "kubo"}:
         raise ValueError("curvature engine must be 'direct' or 'kubo'")
     points = np.asarray(points, float).reshape(-1, 3)
     energies = np.empty((len(points), table.n_bands))
     curvatures = np.empty((len(points), table.n_bands, 3))
+    velocities = np.empty((len(points), table.n_bands, 3))
     batch = max(1, BATCH_BYTES // point_bytes(table))
     step = max(1, ROTATION_BYTES // (16 * 24 * table.n_bands**2))
     for first in range(0, len(points), batch):
@@ -293,10 +301,10 @@ def table_curvatures(
             chosen = operators._replace(
                 **{name: x[part] for name, x in operators._asdict().items() if x is not None}
             )
-            energies[to], curvatures[to] = _curvatures(
+            energies[to], curvatures[to], velocities[to] = _curvatures(
                 chosen, table.n_bands, points[to], degeneracy_tol, engine
             )
-    return energies, curvatures
+    return energies, curvatures, velocities
 
 
 def _curvatures(operators: _Operators, n_bands: int, points, degeneracy_tol: float, engine: str):
@@ -309,6 +317,7 @@ def _curvatures(operators: _Operators, n_bands: int, points, degeneracy_tol: flo
     if operators.overlap_gradient is not None:
         stretch = _rotated(operators.overlap_gradient, states)
         links -= 0.5 * (values[:, None, :] + values[:, :, None])[:, None] * stretch
+    velocities = np.einsum("kann->kna", links).real.copy()  # a view, and the links change in place
     links *= 1j * inverse[:, None]
     basis = None
     if operators.position is not None and operators.curl is not None:
@@ -321,4 +330,4 @@ def _curvatures(operators: _Operators, n_bands: int, points, degeneracy_tol: flo
     curvature = _plane_products(links)
     if basis is not None:
         curvature += basis
-    return values, curvature.swapaxes(1, 2)
+    return values, curvature.swapaxes(1, 2), velocities
