@@ -29,6 +29,18 @@ Geometry stage (`prepare`): transverse extent t_max (beyond it E_c > p_cut * E_m
 breakpoints where the number of crossings changes (the integrand jumps there), logistic t-nodes,
 per-line solutions (lines.py). Response stage (`J`): vectorized over E.
 
+Readouts. The construction above is J_HHH[Omega_X] for the readout band X ("c", "v" or "c_minus_v").
+With conventions.metric_dipole the lines also tabulate the induced-curvature kernels W = d_s K_ts - d_t K_ss
+(transport/lines.py). A carrier of charge q = charge_sign * e acquires the field-induced curvature
+Omega^(1) = -charge_sign * 2 eE W (eE signed, eV/A), so the metric-dipole readout of the same tunnelled
+population is
+
+    J_md[K, X](E) = -charge_sign * 2 eE(E) * J_HHH[W^X[K]](E):
+
+"metric_dipole" (K = polarizability, all partner bands), "metric_dipole_qmd" (K = band metric over the pair
+gap) and "metric_dipole_aic" (their difference). For every readout J[charge_sign = -1](E) =
+-J[charge_sign = +1](-E) for the same band, prefactor, figure_scale and spin degeneracy.
+
 prepare(n_workers > 1) runs the layout scan in parallel when the provider is light to ship: the probe lines of
 both sides at once, then p-section rounds reaching the serial bisection bracket widths. Lines are solved one
 per task. Native worker views share read-only model arrays through joblib and omit raw input records and
@@ -47,8 +59,8 @@ from ..config import PAPER, RunConfig
 from ..geometry.provider import ModelGeometry
 from ..lz.crossings import find_crossings
 from ..lz.propagation import propagate_crossings, two_crossing_population
-from ..units import hall_prefactor, kappa
-from .lines import LineSolution, solve_line
+from ..units import eE, hall_prefactor, kappa
+from .lines import INDUCED_BANDS, LineSolution, solve_line
 from .quadrature import composite_nodes
 from .tables import LambdaGrid, eval_tables
 
@@ -57,6 +69,10 @@ from .tables import LambdaGrid, eval_tables
 _DMIN_PER_LAMBDA = 1e-5
 _NO_CLUSTER = 0.05  # outer t-panel ends at t_max (integrand ~ exp(-p_cut)): no clustering needed
 _TWIST_WINDOW = 1.35
+# readout -> table bands of (c, v); "metric_dipole_aic" is the first metric-dipole pair minus the second
+_READOUT_TABLES = {"berry": ("c", "v"), "metric_dipole": ("wc", "wv"), "metric_dipole_qmd": ("qc", "qv")}
+READOUTS = (*_READOUT_TABLES, "metric_dipole_aic")
+READOUT_BANDS = ("c", "v", "c_minus_v")
 
 
 @dataclass
@@ -218,6 +234,26 @@ class HallCalculator:
             raise CapabilityError(
                 "Crossing merging has no validated formulation; use merge=none and inspect not_separated flags"
             )
+        if c.conventions.metric_dipole:
+            if not hasattr(self.provider, "induced_kernels"):
+                raise CapabilityError(
+                    "The metric-dipole readout needs the polarizability kernel of a band model; this "
+                    "provider supplies only precomputed fields"
+                )
+            if (
+                getattr(self.provider, "patch", None) is not None
+                or getattr(self.provider, "precision_floor", None) is not None
+            ):
+                raise CapabilityError(
+                    "The metric-dipole readout is not available with the near-Gamma precision patch: it "
+                    "needs a gap at the plane origin above the patch threshold, where the polarizability "
+                    "is finite and a fixed-step difference is its derivative"
+                )
+            if c.use_symmetry_shortcuts:
+                raise CapabilityError(
+                    "The metric-dipole readout cannot use symmetry shortcuts: a mirrored transverse layout "
+                    "doubles one side, and the induced-curvature kernel is odd under that mirror"
+                )
 
     @property
     def _physical_extras(self) -> bool:
@@ -496,6 +532,9 @@ class HallCalculator:
                 save_layout(self.layout)
             ts = [float(t) for t in self.layout.t_nodes]
             self.lines = [load_line(i, t) if load_line is not None else None for i, t in enumerate(ts)]
+            for line in self.lines:
+                if line is not None:
+                    self._require_tables(line)
             missing = [(i, t) for i, t in enumerate(ts) if self.lines[i] is None]
             batch = options.bounded_batch_size(
                 max(16 * self.provider.model.n_orb**2 * 12, 1024)
@@ -534,7 +573,21 @@ class HallCalculator:
         self._pack()
         return self
 
+    def _require_tables(self, line: LineSolution) -> None:
+        """Refuse a line prepared without the induced-curvature tables when this run reads them."""
+        if not self.cfg.conventions.metric_dipole:
+            return
+        for name in ("tables", "F_inf", "M1"):
+            held = getattr(line, name)
+            if any((band, d) not in held for band in INDUCED_BANDS for d in (1, -1)):
+                raise ValueError(
+                    f"the stored line at t = {line.t:.6g} has no induced-curvature tables: it was prepared "
+                    "without conventions.metric_dipole; prepare the lines again with the option on"
+                )
+
     def _pack(self):
+        for line in self.lines or []:
+            self._require_tables(line)
         key = self._ec_key
         if key == "ddp":
             unsupported = [
@@ -574,17 +627,47 @@ class HallCalculator:
         }
 
     # ------------------------------------------------------------------ response stage
-    def _selected(self, g: _Group, direction: int):
-        mode = self.cfg.conventions.berry
+    def _selected(self, g: _Group, direction: int, readout: str = "berry", band: str | None = None):
+        """(tables, F_inf, M1) of a readout and band; differences are taken on the tables."""
+        mode = self.cfg.conventions.berry if band is None else band
+        if readout == "berry":
+            if mode == "c":
+                return g.tables[("c", direction)], g.F_inf[("c", direction)], g.M1[("c", direction)]
+            if mode == "v":
+                return g.tables[("v", direction)], g.F_inf[("v", direction)], g.M1[("v", direction)]
+            return (
+                g.tables[("c", direction)] - g.tables[("v", direction)],
+                g.F_inf[("c", direction)] - g.F_inf[("v", direction)],
+                g.M1[("c", direction)] - g.M1[("v", direction)],
+            )
+        if readout == "metric_dipole_aic":
+            total = self._selected(g, direction, "metric_dipole", mode)
+            qmd = self._selected(g, direction, "metric_dipole_qmd", mode)
+            return total[0] - qmd[0], total[1] - qmd[1], total[2] - qmd[2]
+        kc, kv = _READOUT_TABLES[readout]
         if mode == "c":
-            return g.tables[("c", direction)], g.F_inf[("c", direction)], g.M1[("c", direction)]
+            return g.tables[(kc, direction)], g.F_inf[(kc, direction)], g.M1[(kc, direction)]
         if mode == "v":
-            return g.tables[("v", direction)], g.F_inf[("v", direction)], g.M1[("v", direction)]
+            return g.tables[(kv, direction)], g.F_inf[(kv, direction)], g.M1[(kv, direction)]
         return (
-            g.tables[("c", direction)] - g.tables[("v", direction)],
-            g.F_inf[("c", direction)] - g.F_inf[("v", direction)],
-            g.M1[("c", direction)] - g.M1[("v", direction)],
+            g.tables[(kc, direction)] - g.tables[(kv, direction)],
+            g.F_inf[(kc, direction)] - g.F_inf[(kv, direction)],
+            g.M1[(kc, direction)] - g.M1[(kv, direction)],
         )
+
+    def _readout(self, readout: str, band: str | None) -> None:
+        """Validate a readout request against what this calculator prepares."""
+        from ...capabilities import CapabilityError
+
+        if readout not in READOUTS:
+            raise ValueError(f"readout={readout!r} not in {READOUTS}")
+        if band is not None and band not in READOUT_BANDS:
+            raise ValueError(f"band={band!r} not in {READOUT_BANDS} (or None for conventions.berry)")
+        if readout != "berry" and not self.cfg.conventions.metric_dipole:
+            raise CapabilityError(
+                f"readout {readout!r} needs the induced-curvature tables: prepare the calculator with "
+                "conventions.metric_dipole = True"
+            )
 
     def _rho(
         self, g: _Group, direction: int, Ea: np.ndarray, lam1: np.ndarray, lam2: np.ndarray
@@ -626,14 +709,26 @@ class HallCalculator:
             out[i] = _propagate(P[i], dseg[i], theta[i], lam1, lam2, coherence)
         return out
 
-    def _group_numpy(self, g: _Group, direction: int, Ea, lam1, lam2, chunk: int = 4096) -> np.ndarray:
-        tab, finf, m1 = self._selected(g, direction)
+    def _group_numpy(
+        self,
+        g: _Group,
+        direction: int,
+        Ea,
+        lam1,
+        lam2,
+        chunk: int = 4096,
+        readout: str = "berry",
+        band: str | None = None,
+        absolute: bool = False,
+    ) -> np.ndarray:
+        tab, finf, m1 = self._selected(g, direction, readout, band)
         acc = np.zeros(Ea.size)
         for i0 in range(0, Ea.size, chunk):
             sl = slice(i0, i0 + chunk)
             L = eval_tables(tab, finf, m1, self.grid, lam1[sl])  # (L, n, nE)
             rho = self._rho(g, direction, Ea[sl], lam1[sl], lam2[sl])
-            acc[sl] = g.w @ np.sum(rho * L, axis=1)
+            line = np.sum(rho * L, axis=1)
+            acc[sl] = g.w @ (np.abs(line) if absolute else line)
         return acc
 
     @property
@@ -716,13 +811,19 @@ class HallCalculator:
             if np.any(aliased > 1e-3 * total):
                 self.response_flags.add("interference_under_resolved")
 
-    def J(self, E, chunk: int = 4096) -> np.ndarray:
+    def J(self, E, chunk: int = 4096, *, readout: str = "berry", band: str | None = None) -> np.ndarray:
         """J_H in A/m (times conventions.figure_scale) at fields E (V/m, any sign; NaN propagates).
 
         |E| must not exceed drive.E_max. Fields below drive.E_min are evaluated, but the node clustering
         was chosen for E_min (relative error ~ (E_min/|E|) * 3e-8). Under-resolved interference is
         recorded in response_flags.
+
+        readout: "berry" (Omega of the band), or with conventions.metric_dipole "metric_dipole" (the
+        field-induced curvature from the polarizability), "metric_dipole_qmd" (its quantum-metric-dipole
+        term) or "metric_dipole_aic" (their difference). band: "c", "v", "c_minus_v", or None for
+        conventions.berry. The populations and the drift direction are the same for every readout.
         """
+        self._readout(readout, band)
         if self._groups is None:
             self.prepare()
         E = np.asarray(E, dtype=float)
@@ -749,7 +850,7 @@ class HallCalculator:
                 acc = np.zeros(idx.size)
                 for g in self._groups.values():
                     if g.n <= 2:
-                        tab, finf, m1 = self._selected(g, direction)
+                        tab, finf, m1 = self._selected(g, direction, readout, band)
                         Ec = g.Ec[self._ec_key] if direction > 0 else g.Ec[self._ec_key][:, ::-1]
                         gaps = g.gaps if direction > 0 else g.gaps[:, ::-1]
                         dseg = g.seg_len if direction > 0 else g.seg_len[:, ::-1]
@@ -757,7 +858,7 @@ class HallCalculator:
                             g.n, Ea, lam1, lam2, g.w, Ec, gaps, dseg, tab, finf, m1, self.grid, rel.coherence
                         )
                     else:
-                        acc += self._group_numpy(g, direction, Ea, lam1, lam2)
+                        acc += self._group_numpy(g, direction, Ea, lam1, lam2, readout=readout, band=band)
                 out[idx] = G * flat[idx] * acc
                 continue
             for i0 in range(0, idx.size, chunk):
@@ -766,8 +867,45 @@ class HallCalculator:
                 lam1, lam2 = kappa(Ea, rel.T1), kappa(Ea, rel.T2)
                 acc = np.zeros(ii.size)
                 for g in self._groups.values():
-                    acc += self._group_numpy(g, direction, Ea, lam1, lam2)
+                    acc += self._group_numpy(g, direction, Ea, lam1, lam2, readout=readout, band=band)
                 out[ii] = G * flat[ii] * acc
+        if readout != "berry":
+            # the kernel W becomes the induced curvature of a carrier of charge charge_sign * e
+            out *= -conv.charge_sign * 2.0 * eE(flat)
+        return out.reshape(E.shape)
+
+    def uncancelled(
+        self, E, chunk: int = 4096, *, readout: str = "berry", band: str | None = None
+    ) -> np.ndarray:
+        """|J| if the lines' contributions added up with one sign (A/m, >= |J(E)|), readouts as in J.
+
+        |J| / uncancelled is how much of a readout survives the sum over the lines: of order 1 for an
+        allowed one, near 0 where a symmetry cancels them and J is the model's deviation from it.
+        """
+        self._readout(readout, band)
+        if self._groups is None:
+            self.prepare()
+        E = np.asarray(E, dtype=float)
+        self._check_fields(E)
+        flat = E.ravel()
+        out = np.zeros_like(flat)
+        out[np.isnan(flat)] = np.nan
+        conv, rel = self.cfg.conventions, self.cfg.relaxation
+        G = hall_prefactor(conv.prefactor) * conv.figure_scale * self.spin_degeneracy
+        for sgn in (+1, -1):
+            idx = np.where(np.sign(flat) == sgn)[0]
+            for i0 in range(0, idx.size, chunk):
+                ii = idx[i0 : i0 + chunk]
+                Ea = np.abs(flat[ii])
+                lam1, lam2 = kappa(Ea, rel.T1), kappa(Ea, rel.T2)
+                acc = np.zeros(ii.size)
+                for g in (self._groups or {}).values():
+                    acc += self._group_numpy(
+                        g, conv.charge_sign * sgn, Ea, lam1, lam2, readout=readout, band=band, absolute=True
+                    )
+                out[ii] = G * Ea * acc
+        if readout != "berry":
+            out *= 2.0 * eE(np.abs(flat))
         return out.reshape(E.shape)
 
     def line_populations(self, line: LineSolution, E, direction: int) -> np.ndarray:
@@ -777,8 +915,9 @@ class HallCalculator:
         g = _make_group([line], [1.0])
         return self._rho(g, direction, Ea, kappa(Ea, rel.T1), kappa(Ea, rel.T2))[0]
 
-    def J_direct(self, E) -> np.ndarray:
+    def J_direct(self, E, *, readout: str = "berry", band: str | None = None) -> np.ndarray:
         """Reference J_H by direct node sums (requires keep_nodes=True); no lambda-tables."""
+        self._readout(readout, band)
         if self.lines is None:
             self.prepare()
         if not self.keep_nodes:
@@ -798,11 +937,16 @@ class HallCalculator:
                     continue
                 rho = self.line_populations(line, abs(Ek), direction)[:, 0]
                 segs = line.segments[direction]
-                mode = conv.berry
+                mode = conv.berry if band is None else band
                 for j, sg in enumerate(segs):
-                    om = {"c": sg.omega_c, "v": sg.omega_v, "c_minus_v": sg.omega_c - sg.omega_v}[mode]
+                    if readout == "berry":
+                        om = {"c": sg.omega_c, "v": sg.omega_v, "c_minus_v": sg.omega_c - sg.omega_v}[mode]
+                    else:
+                        om = _node_kernel(sg, readout, mode)
                     acc += w * rho[j] * np.sum(sg.w * om * np.exp(-sg.r / lam1[0]))
             out[k] = G * Ek * acc
+            if readout != "berry":
+                out[k] *= -conv.charge_sign * 2.0 * float(eE(Ek))
         return out
 
     def diagnostics(self) -> dict:
@@ -831,6 +975,7 @@ class HallCalculator:
             "outside_grid",
             "window_edge_min",
             "branch_point_fit_poor",
+            "induced_step_coarse",
         }
         model_flags = {name: count for name, count in flags.items() if name in model_names}
         numerical_flags = {name: count for name, count in flags.items() if name in numerical_names}
@@ -874,6 +1019,18 @@ class HallCalculator:
             "patched": getattr(self.provider, "patch", None) is not None,
             "provider": prov,
         }
+
+
+def _node_kernel(segment, readout: str, mode: str) -> np.ndarray:
+    """Node values of a metric-dipole readout on one segment (keep_nodes), as J reads its tables."""
+    if readout == "metric_dipole_aic":
+        return _node_kernel(segment, "metric_dipole", mode) - _node_kernel(segment, "metric_dipole_qmd", mode)
+    kc, kv = _READOUT_TABLES[readout]
+    if mode == "c":
+        return segment.extra[kc]
+    if mode == "v":
+        return segment.extra[kv]
+    return segment.extra[kc] - segment.extra[kv]
 
 
 def _light_to_ship(provider, limit: float = 64e6) -> bool:

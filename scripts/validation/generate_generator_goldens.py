@@ -2,14 +2,15 @@
 
 Each case of ``tests/numerical/generator_golden_cases.py`` is staged in a scratch
 directory with the vendored driver (``tests/oracles/generator_pythtb_core.py``,
-staged as ``_pythtb_core.py`` as the Generator stages it, with its occupation rules
-``tests/oracles/generator_pythtb_occupation.py`` as ``_pythtb_occupation.py``) and run as the
-Generator runs it, ``python _pythtb_core.py pythtb-run --params
-pythtb_params.json``, under
+staged as ``_pythtb_core.py`` as the Generator stages it, with its occupation and image
+rules ``tests/oracles/generator_pythtb_{occupation,images}.py`` as ``_pythtb_occupation.py``
+and ``_pythtb_images.py``) and run as the Generator runs it, ``python _pythtb_core.py
+pythtb-run --params pythtb_params.json``, under
 
     uv run --no-project --python 3.12 --with pythtb==2.0.2 --with scipy --with matplotlib
 
-(``--offline`` by default: from the uv cache). The driver's ``pythtb_results.json``
+(``--offline`` by default: from the uv cache), or under the interpreter of an environment
+that has them, given as ``--python``. The driver's ``pythtb_results.json``
 and its ``Out/*.json`` data files are copied to ``<output>/<case>/``; the inputs
 are not, since the case module rebuilds them byte for byte, and the figures and
 log are dropped. The machine's host name in the provenance is replaced by
@@ -24,7 +25,8 @@ driver records only counts), so a QUEER replay can be checked vertex for vertex.
 case that expects a failure keeps the driver's failure document when its code is
 the expected one.
 
-    python scripts/validation/generate_generator_goldens.py [--output DIR] [--case NAME ...] [--online]
+    python scripts/validation/generate_generator_goldens.py [--output DIR] [--case NAME ...]
+        [--online | --python INTERPRETER]
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "tests" / "oracles" / "generator_pythtb_core.py"
 KERNEL = ROOT / "tests" / "oracles" / "generator_pythtb_qgeom.py"
-OCCUPATION = ROOT / "tests" / "oracles" / "generator_pythtb_occupation.py"
+DRIVER_PARTS = ("occupation", "images")
 QGEOM_STEP = "PYTHTB_QGEOM"
 # Runs the driver in its own environment and records the kernel's final mesh vertices.
 QGEOM_WRAPPER = """import hashlib, json, sys
@@ -92,12 +94,11 @@ def load_cases():
     return generator_golden_cases
 
 
-def run_driver(workdir: Path, *, offline: bool, uv: str, qgeom: bool = False) -> subprocess.CompletedProcess:
-    command = [uv, "run", *(["--offline"] if offline else []), *UV_ENVIRONMENT]
+def run_driver(workdir: Path, launcher: list[str], *, qgeom: bool = False) -> subprocess.CompletedProcess:
     if qgeom:
-        command += ["python", "_golden_qgeom.py"]
+        command = [*launcher, "_golden_qgeom.py"]
     else:
-        command += ["python", "_pythtb_core.py", "pythtb-run", "--params", "pythtb_params.json"]
+        command = [*launcher, "_pythtb_core.py", "pythtb-run", "--params", "pythtb_params.json"]
     environment = dict(os.environ, MPLBACKEND="Agg", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     return subprocess.run(command, cwd=workdir, env=environment, capture_output=True, text=True, timeout=1800)
 
@@ -132,7 +133,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--case", action="append", dest="cases", help="a case name (default: every case)")
     parser.add_argument("--online", action="store_true", help="let uv download missing packages")
     parser.add_argument("--uv", default=shutil.which("uv") or "uv")
+    parser.add_argument(
+        "--python", help="an interpreter with PythTB 2.0.2, SciPy and Matplotlib, instead of uv"
+    )
     options = parser.parse_args(argv)
+    launcher = [options.python]
+    if options.python is None:
+        offline = [] if options.online else ["--offline"]
+        launcher = [options.uv, "run", *offline, *UV_ENVIRONMENT, "python"]
     cases = load_cases()
     names = options.cases or sorted(cases.CASES)
     unknown = sorted(set(names) - set(cases.CASES))
@@ -146,11 +154,14 @@ def main(argv: list[str] | None = None) -> int:
             case = cases.CASES[name]
             qgeom = case.step == QGEOM_STEP
             shutil.copyfile(DRIVER, workdir / "_pythtb_core.py")
-            shutil.copyfile(OCCUPATION, workdir / "_pythtb_occupation.py")
+            for part in DRIVER_PARTS:
+                shutil.copyfile(
+                    DRIVER.with_name(f"generator_pythtb_{part}.py"), workdir / f"_pythtb_{part}.py"
+                )
             if qgeom:
                 shutil.copyfile(KERNEL, workdir / "_pythtb_qgeom.py")
                 (workdir / "_golden_qgeom.py").write_text(QGEOM_WRAPPER)
-            result = run_driver(workdir, offline=not options.online, uv=options.uv, qgeom=qgeom)
+            result = run_driver(workdir, launcher, qgeom=qgeom)
             expected_exit = 0 if case.expect == "ok" else 2
             if result.returncode != expected_exit:
                 print(result.stdout[-2000:], result.stderr[-2000:], sep="\n", file=sys.stderr)

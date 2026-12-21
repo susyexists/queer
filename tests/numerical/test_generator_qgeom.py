@@ -206,8 +206,6 @@ RENAMED = {
 NOT_REPORTED = {("provenance", "peak_worker_rss_bytes")}
 # QUEER runs the .eig check the driver always skips (the insulator case stages no .eig).
 PRODUCER_SPECIFIC = {("qgeom", "dft_check", "skipped")}
-# Written by both producers only when a Wigner-Seitz correction is applied.
-SCENARIO_DEPENDENT = {("model", "ws_correction", "hermiticity_error")}
 
 
 def test_the_queer_document_carries_every_key_of_the_real_reference(tmp_path):
@@ -215,12 +213,12 @@ def test_the_queer_document_carries_every_key_of_the_real_reference(tmp_path):
 
     The case is run as that job ran: the full level, an integration that stopped
     before it was confirmed (here by the replay switch) and an occupied manifold with
-    its gap open. Its Wigner-Seitz choice is off, where neither producer records a
-    corrected table's Hermiticity error.
+    its gap open, with the images of the hops chosen by the step.
     """
     fixture = read(SCHEMA)
     assert fixture["step_type"] == "PYTHTB_QGEOM"
-    code, document = run_case("qgeom_full_insulator", tmp_path, qgeom_replay_vertices=3000)
+    settings = {"qgeom_replay_vertices": 3000, "ws_correction": "auto"}
+    code, document = run_case("qgeom_full_insulator", tmp_path, **settings)
     assert code == 0, document.get("error")
     assert document["qgeom"]["occupied"]["verdict"] == "unconverged"
     produced = key_paths(document)
@@ -230,7 +228,7 @@ def test_the_queer_document_carries_every_key_of_the_real_reference(tmp_path):
         if not covered(tuple(path), produced)
         and (tuple(path) not in RENAMED or not covered(RENAMED[tuple(path)], produced))
     ]
-    assert sorted(missing) == sorted(NOT_REPORTED | PRODUCER_SPECIFIC | SCENARIO_DEPENDENT)
+    assert sorted(missing) == sorted(NOT_REPORTED | PRODUCER_SPECIFIC)
     for name, paths in fixture["out_files"].items():
         produced = key_paths(read(tmp_path / "Out" / name))
         assert [path for path in paths if not covered(tuple(path), produced)] == [], name
@@ -1263,11 +1261,15 @@ def test_a_dropped_vertex_fails_whatever_the_symmetry(symmetric, metal, tmp_path
     write(forged / "Out" / "qgeom_vertices.json", record)
     report = compare("QUEER_QGEOM", symmetric, forged)
     assert report["verdict"] == FAIL and quantities(report)["qgeom.mesh"] == UNEXPLAINED
-    # The generic layer: the driver's golden records another numpy build and no BLAS build.
+    # The generic layer against a driver from before it recorded its numeric environment.
     reference, candidate = metal
     asymmetric = copy(candidate, tmp_path / "asymmetric")
     drop_vertex(asymmetric)
-    report = compare("QUEER_QGEOM", reference, asymmetric)
+    unrecorded = copy(reference, tmp_path / "unrecorded")
+    document = read(unrecorded / "pythtb_results.json")
+    document["provenance"].pop("numeric_environment")
+    write(unrecorded / "pythtb_results.json", document)
+    report = compare("QUEER_QGEOM", unrecorded, asymmetric)
     assert (
         report["verdict"] == NOT_COMPARABLE and REMEDY in preconditions(report)["mesh_determined"]["detail"]
     )

@@ -76,7 +76,7 @@ _REQUIRED = {
 }
 # Sidecar files and modes a Wannier model directory may name explicitly.
 WANNIER_INPUTS = frozenset({"win", "tb", "centres", "wout"})
-INTERPOLATION_MODES = ("standard", "ws_distance", "ndegen_applied", "auto")
+INTERPOLATION_MODES = ("standard", "ws_distance", "sites", "ndegen_applied", "auto")
 POSITION_MODES = ("auto", "full", "diagonal")
 
 
@@ -302,7 +302,9 @@ def config_from_mapping(
             ):
                 raise ValueError(f"parameters.{key} must be a nonempty list of nonnegative integer indices")
     if "interpolation" in params and params["interpolation"] not in INTERPOLATION_MODES:
-        raise ValueError("parameters.interpolation must be standard, ws_distance, ndegen_applied or auto")
+        raise ValueError(
+            "parameters.interpolation must be standard, ws_distance, sites, ndegen_applied or auto"
+        )
     if model_kind == "openmx" and "interpolation" in params:
         raise ValueError("OpenMX matrices do not use Wannier interpolation")
     if "position" in params and params["position"] not in POSITION_MODES:

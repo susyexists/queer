@@ -32,19 +32,8 @@ from queer.compat.generator.parity import (  # noqa: E402
 from queer.compat.generator.parity_qgeom import QGEOM_KERNEL_SHA256  # noqa: E402
 from queer.compat.generator.runner import run  # noqa: E402
 
-DRIVER_CORE_SHA256 = "56fda912ba570e2293b3a9b4bf20d11038c64efa5d2f192c8ac03c615034e215"
-# The slab golden is the driver's that counts edge crossings as a weighted flow of
-# half-ribbon weight across the bulk gap, checked against the bulk Chern number; the
-# other cases' results did not change with it.
-# The occupation-rules core (refined band edges, adaptive Wilson loops, the
-# Wilson-loop Chern number in BERRY) wrote the cases those rules changed.
-OCCUPATION_CORE_SHA256 = "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963"
-CASE_CORE_SHA256 = {
-    "haldane_slab": "f4a73779a891de356cc53e55d8c077f0fdc6befce931a6ed0bf9782973f5551b",
-    "haldane_berry": OCCUPATION_CORE_SHA256,
-    "haldane_topology": OCCUPATION_CORE_SHA256,
-    "kane_mele_topology": OCCUPATION_CORE_SHA256,
-}
+DRIVER_CORE_SHA256 = "0828d14e1a5809ed72242f74162afa90abc2ad0bc84d246ae3e137c8b50abc50"
+DRIVER_IMAGES_SHA256 = "305a0a7428e67bef0ff267087d01f885628c2d12e851f8e6254b69d3ae6ee4e8"
 # Extrema tied at several k-points (K and K' of the honeycomb models) are picked
 # by rounding, which differs between BLAS kernels and machines. Only those picks
 # may differ from a golden, as documented ties; everything else must agree.
@@ -57,8 +46,6 @@ CNP_TIES = (
     r"qgeom\.dipole_sources\.CNP",
 )
 WANNIER_CASES = sorted(set(CASES) - set(QGEOM_CASES))
-# The quantum-geometry goldens are the vendored core's (its quantum-geometry code is 56fda912's).
-QGEOM_CORE_SHA256 = "0efcc4b3079266a8d35644d3d06f648857e31d86b12be173c6f03298a5d505c0"
 
 
 def test_every_case_has_a_golden_and_nothing_else_is_stored():
@@ -73,8 +60,10 @@ def test_the_driver_golden_of_a_case_passes_against_queer(tmp_path, name):
     golden = GOLDENS / name
     reference = json.loads((golden / "pythtb_results.json").read_text())
     assert reference["step_type"] == CASES[name].step and reference["status"] == "ok"
-    assert reference["provenance"]["core_sha256"] == CASE_CORE_SHA256.get(name, DRIVER_CORE_SHA256)
+    assert reference["provenance"]["core_sha256"] == DRIVER_CORE_SHA256
+    assert reference["provenance"]["images_sha256"] == DRIVER_IMAGES_SHA256
     assert reference["provenance"]["pythtb"] == "2.0.2"
+    assert reference["model"]["ws_correction"]["mode"] == "atoms"
     params = write_case(name, tmp_path)
     assert run(None, params, tmp_path, log=lambda line: None) == 0
     report = compare(CASES[name].step, golden, tmp_path)
@@ -108,9 +97,9 @@ def test_the_driver_golden_of_a_quantum_geometry_case_passes_against_queer(tmp_p
     reference = json.loads((golden / "pythtb_results.json").read_text())
     provenance = reference["provenance"]
     assert reference["step_type"] == "PYTHTB_QGEOM" and provenance["pythtb"] == "2.0.2"
-    assert (
-        provenance["core_sha256"] == QGEOM_CORE_SHA256 and provenance["qgeom_sha256"] == QGEOM_KERNEL_SHA256
-    )
+    assert provenance["core_sha256"] == DRIVER_CORE_SHA256
+    assert provenance["qgeom_sha256"] == QGEOM_KERNEL_SHA256
+    assert reference["model"]["ws_correction"]["mode"] == ("atoms" if case.displaced else "off")
     params = write_case(name, tmp_path)
     code = run(None, params, tmp_path, log=lambda line: None)
     report = compare("QUEER_QGEOM", golden, tmp_path)

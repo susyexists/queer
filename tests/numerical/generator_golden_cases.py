@@ -14,7 +14,10 @@ The quantum-geometry cases stage a generic three-band layer without exact
 symmetries (no velocity vanishes by symmetry and no two cells' error estimates tie,
 so the adaptive mesh does not depend on rounding), at its full position level
 (``wannier90_tb.dat`` as wannier90 3.1 writes it) or at its diagonal level, with a
-``.win`` ``kpoints`` block and the DFT ``.eig`` of the frozen states.
+``.win`` ``kpoints`` block and the DFT ``.eig`` of the frozen states. The layer's
+hops are the model itself, not a k-mesh's, so they ask for the table as written
+(``ws_correction: off``). The ``displaced_*`` cases read the same table as a
+Wannier run's, whose functions sit off their atoms.
 """
 
 import json
@@ -44,6 +47,8 @@ CONTEXT = {
 }
 ENERGY_DECIMALS = 8
 LAYER_SEED = 20261018
+# How far the atoms of the displaced cases sit from the layer's functions (Cartesian Å).
+DISPLACED = ((0.2, 0.05, 0.0), (-0.1, 0.15, 0.0), (0.05, -0.2, 0.0))
 
 
 def generic_layer():
@@ -60,6 +65,7 @@ MODELS = {
 # The quantum-geometry settings of every QGEOM case: small meshes, the chunking fixed so
 # both producers batch their k-points alike.
 QGEOM_SETTINGS = {
+    "ws_correction": "off",
     "mu_range_meV": [-150.0, 150.0],
     "mu_step_meV": 10.0,
     "temperatures_K": [5.0, 20.0, 60.0],
@@ -84,6 +90,8 @@ class Case:
     tb: bool = False
     eig: bool = False
     expect: str = "ok"
+    # The atoms' offsets from the functions' centres (Cartesian Å, one row per function).
+    displaced: tuple = ()
 
 
 CASES = {
@@ -111,6 +119,12 @@ CASES = {
         {"fermi_energy": 0.0, "spinors": True, "loop_points": 21, "transverse_points": 12},
     ),
     "haldane_berry_fermi": Case("PYTHTB_BERRY", "haldane", {"fermi_energy": 0.8, "berry_mesh": 12}),
+    "displaced_berry": Case(
+        "PYTHTB_BERRY",
+        "layer3",
+        {"fermi_energy": 0.55, "berry_mesh": 12},
+        displaced=DISPLACED,
+    ),
     "qgeom_full_metal": Case(
         "PYTHTB_QGEOM", "layer3", {**QGEOM_SETTINGS, "fermi_energy": -0.35}, tb=True, eig=True
     ),
@@ -135,6 +149,13 @@ CASES = {
         {**QGEOM_SETTINGS, "fermi_energy": -0.35, "position_operator": "full"},
         expect="pythtb_position_unavailable",
     ),
+    "displaced_qgeom": Case(
+        "PYTHTB_QGEOM",
+        "layer3",
+        {**QGEOM_SETTINGS, "ws_correction": "auto", "fermi_energy": -0.35},
+        tb=True,
+        displaced=DISPLACED,
+    ),
 }
 
 
@@ -150,7 +171,8 @@ def parameters(name, **overrides):
     """The parameter file values of a case, with ``overrides``."""
     case = CASES[name]
     model = MODELS[case.model]()
-    sites = np.unique(np.round(np.asarray(model.centres, float), 10), axis=0)
+    sites = np.asarray(model.centres, float) + (np.array(case.displaced) if case.displaced else 0.0)
+    sites = np.unique(np.round(sites, 10), axis=0)
     species = ["B", "N", "C"][: len(sites)]
     values = {"step_type": case.step, **CONTEXT, **case.settings}
     values["structure"] = {"species": species, "cart": sites.tolist()}

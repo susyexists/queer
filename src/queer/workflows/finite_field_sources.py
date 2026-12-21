@@ -23,8 +23,11 @@ def finite_field_input_files(config: WorkflowConfig) -> list[Path]:
     """Hash every consumed file, including the leaves of a family manifest."""
     inputs, params = config.inputs, config.parameters
     if "family_manifest" in inputs:
+        from ..finite_field.family import member_interpolation
+
         family_path = Path(inputs["family_manifest"])
         data = json.loads(family_path.read_text())
+        top = {} if isinstance(data, list) else data
         members = data if isinstance(data, list) else data.get("members", data.get("models", []))
         files = [family_path]
         for member in members:
@@ -35,10 +38,8 @@ def finite_field_input_files(config: WorkflowConfig) -> list[Path]:
             model_files = {key: str(path) for key, path in resolved.items() if key != "grid"}
             if model_files:
                 directory = Path(next(iter(model_files.values()))).parent
-                family_params = {
-                    **params,
-                    "interpolation": "ws_distance" if "wsvec" in model_files else "standard",
-                }
+                images = member.get("interpolation", top.get("interpolation"))
+                family_params = {**params, "interpolation": member_interpolation(model_files, images)}
                 family_inputs: dict = {"material_dir": directory, "model": kind, **model_files}
                 if kind == "wannier" and "tb" in model_files and "hr" not in model_files:
                     # Family loaders select TB-only inputs explicitly, even when

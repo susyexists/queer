@@ -78,6 +78,10 @@ EXIT_OUT_OF_MEMORY = 3
 # Stable warning codes, one per kind of warning message.
 WARN_WS_NO_MP_GRID = "ws_no_mp_grid"
 WARN_WS_ASSUMED_DEFAULT = "ws_assumed_wannier90_default"
+WARN_WS_NO_ATOMS = "ws_no_atoms"
+WARN_TB_NOT_USED = "tb_dat_not_used"
+WARN_WS_PLACEMENT = "ws_image_placement_shift"
+WARN_MODEL_SYMMETRY = "model_breaks_symmetry"
 WARN_BAND_DAT_DEVIATION = "band_dat_deviation"
 WARN_BAND_DAT_MISSING = "band_dat_missing"
 WARN_FERMI_OUTSIDE_FROZEN = "fermi_outside_frozen_window"
@@ -107,16 +111,19 @@ WARN_CHERN_UNCONVERGED = "chern_unconverged"
 WARN_FERMI_SEA_COARSE = "fermi_sea_under_resolved"
 WARN_FERMI_MODE_GAPPED = "fermi_mode_on_gapped_filling"
 WARN_LZ_WINDOW = "lz_window_not_converged"
+WARN_LZ_NO_TUNNELLING = "lz_no_tunnelling"
+WARN_LZ_INDUCED = "lz_metric_dipole_not_perturbative"
+WARN_LZ_CANCELS = "lz_metric_dipole_cancels"
 WARN_FERMI_OUTSIDE_GAP = "fermi_outside_model_gap"
 WARN_NEAR_SYMMETRY = "weyl_near_symmetry"
 WARN_AHC_UNCONVERGED = "ahc_unconverged"
 WARN_AHC_NO_SOC = "ahc_without_spin_orbit"
 
 APPROXIMATION_NOTE = (
-    "Tight-binding (diagonal position) approximation, as in the Generator's PythTB engine: the "
-    "Wannier centres are the orbital positions and the off-diagonal position matrix elements are "
-    "dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric "
-    "and Hall magnitudes are approximate."
+    "Tight-binding (diagonal position) approximation, as in the Generator's PythTB engine: every "
+    "orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix "
+    "elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, "
+    "quantum-metric and Hall magnitudes are approximate."
 )
 # The sign conventions every Berry result states.
 BERRY_CONVENTIONS: Mapping[str, str] = {

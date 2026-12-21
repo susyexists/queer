@@ -140,7 +140,7 @@ def test_registered_observables_accept_model_loading_parameters(tmp_path):
     "inputs,parameters,match",
     [
         ({}, {"position": "exact"}, "parameters.position must be auto, full or diagonal"),
-        ({}, {"interpolation": "nearest"}, "standard, ws_distance, ndegen_applied or auto"),
+        ({}, {"interpolation": "nearest"}, "parameters.interpolation must be"),
         ({"win": ""}, {}, "inputs.win must be a nonempty filename"),
         ({"model": "openmx", "scfout": "x.scfout", "tb": "wannier90_tb.dat"}, {}, "Wannier inputs: tb"),
     ],

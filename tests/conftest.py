@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 ORACLES = Path(__file__).resolve().parent / "oracles"
+DRIVER_PARTS = ("occupation", "images")  # the modules the driver imports by their staged names
 
 
 def load_oracle(name):
@@ -24,23 +25,24 @@ def load_oracle(name):
         raise ImportError(f"cannot load the oracle {name!r}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
-    # The driver imports its occupation rules by their staged name; that name
-    # stands for the vendored copy only while the driver loads.
-    sibling = load_oracle("generator_pythtb_occupation") if name == "generator_pythtb_core" else None
-    previous = sys.modules.get("_pythtb_occupation")
-    if sibling is not None:
-        sys.modules["_pythtb_occupation"] = sibling
+    # The driver imports its occupation and image rules by their staged names; those
+    # names stand for the vendored copies only while the driver loads.
+    siblings = {}
+    if name == "generator_pythtb_core":
+        siblings = {f"_pythtb_{part}": load_oracle(f"generator_pythtb_{part}") for part in DRIVER_PARTS}
+    previous = {staged: sys.modules.get(staged) for staged in siblings}
+    sys.modules.update(siblings)
     try:
         spec.loader.exec_module(module)
     except BaseException:
         del sys.modules[module_name]
         raise
     finally:
-        if sibling is not None:
-            if previous is None:
-                sys.modules.pop("_pythtb_occupation", None)
+        for staged, earlier in previous.items():
+            if earlier is None:
+                sys.modules.pop(staged, None)
             else:
-                sys.modules["_pythtb_occupation"] = previous
+                sys.modules[staged] = earlier
     return module
 
 
@@ -48,6 +50,12 @@ def load_oracle(name):
 def generator_occupation():
     """The Generator driver's occupation rules, as copied into ``tests/oracles``."""
     return load_oracle("generator_pythtb_occupation")
+
+
+@pytest.fixture(scope="session")
+def generator_images():
+    """The Generator driver's hop-image rules, as copied into ``tests/oracles``."""
+    return load_oracle("generator_pythtb_images")
 
 
 @pytest.fixture(scope="session")

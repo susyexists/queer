@@ -16,6 +16,7 @@ from ..geometry.lattice import reciprocal_lattice, validated_lattice, validated_
 from ..geometry.paths import KPath, named_k_path
 from ..io.structure import read_poscar
 from ..io.wannier import (
+    SITE_TIE_TOLERANCE_A,
     WannierData,
     normalized_operators,
     read_centres_xyz,
@@ -24,7 +25,9 @@ from ..io.wannier import (
     read_win,
     read_wout_lattice,
     read_wsvec,
+    recompute_wsvec,
     resolve_wannier_files,
+    site_positions,
 )
 from ..physics.hall import CurvatureTable, curvature_table
 from ..physics.operators import assemble as _assemble
@@ -535,6 +538,14 @@ class WannierModel:
         the ``unit_cell_cart`` lattice, checked against a TB lattice; an explicit
         WOUT or POSCAR lattice must then agree with it.
 
+        ``interpolation="sites"`` shares every hop equally among its nearest images
+        between the two atoms its functions sit on
+        (:func:`~queer.io.wannier.site_positions`), with the mesh of the ``.win`` file
+        and the atoms of the centres file. The model then keeps the crystal's symmetry
+        between the k-points of the Wannier run. ``"ws_distance"`` takes wannier90's own
+        images from ``_wsvec.dat``, measured between the functions' centres, and
+        ``"standard"`` none at all; both can break that symmetry.
+
         The position matrices of a TB file are finite-difference sums, Hermitian only
         in the limit of a dense ab-initio mesh. The model takes the Hermitian part of
         their Fourier sum, as postw90 does; ``metadata["position_antihermitian_max"]``
@@ -614,15 +625,13 @@ class WannierModel:
                 if mapping.ndegen_applied
                 else ("ws_distance" if mapping.use_ws_distance else "standard")
             )
-        translations, hopping, position_matrices = normalized_operators(raw, interpolation, mapping)
-        antihermitian = None
-        if position_matrices is not None:
-            position_matrices, antihermitian = hermitian_part(translations, position_matrices)
         poscar_path = None if poscar is None else root / poscar
         lattice = raw.lattice
-        if win is not None:
-            win_path = root / win
-            win_lattice = read_win(win_path).lattice
+        mesh = None
+        if win is not None or interpolation == "sites":
+            win_path = root / win if win is not None else root / f"{seed}.win"
+            settings = read_win(win_path)
+            win_lattice, mesh = settings.lattice, settings.mp_grid
             if win_lattice is None:
                 raise ValueError(f"{win_path}: no complete unit_cell_cart block")
             if lattice is not None and not np.allclose(lattice, win_lattice, atol=1e-6, rtol=1e-8):
@@ -648,7 +657,22 @@ class WannierModel:
         if centres is not None or centres_path.exists():
             centre_values, atoms = read_centres_xyz(centres_path)
             source_files["centres"] = str(centres_path)
-        elif position_matrices is not None:
+        if interpolation == "sites":
+            if centre_values is None or not atoms or mesh is None:
+                raise ValueError(
+                    "interpolation='sites' needs the atoms of a _centres.xyz and the mp_grid of a .win file"
+                )
+            places, _ = site_positions(centre_values, [point for _, point in atoms], lattice)
+            mapping = recompute_wsvec(raw, places, lattice, mesh, distance_tolerance=SITE_TIE_TOLERANCE_A)
+            if raw.position is None:
+                centre_values = places  # one centre per atom, or the curvature depends on the orbital axes
+        translations, hopping, position_matrices = normalized_operators(
+            raw, "ws_distance" if interpolation == "sites" else interpolation, mapping
+        )
+        antihermitian = None
+        if position_matrices is not None:
+            position_matrices, antihermitian = hermitian_part(translations, position_matrices)
+        if centre_values is None and position_matrices is not None:
             zero = np.flatnonzero(np.all(translations == 0, axis=1))
             if len(zero):
                 centre_values = np.diagonal(position_matrices[zero].sum(axis=0), axis1=0, axis2=1).real.T

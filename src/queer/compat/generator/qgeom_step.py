@@ -542,11 +542,11 @@ def run_qgeom(ctx: WannierStepContext) -> None:
     if phys.a3_misalignment(ctx.lattice) > 1e-6:
         raise RunnerError(ERR_BAD_PARAMS, "a3 must be along a1 x a2 (the layer normal)")
     frame = phys.layer_frame(ctx.lattice)
-    # The Hamiltonian with E_F on the diagonal; the centres as PythTB places the orbitals.
+    # The Hamiltonian with E_F on the diagonal; the orbitals where the model has them.
     H = np.asarray(ctx.table_H, complex).copy()
     i0 = int(np.flatnonzero(~np.asarray(ctx.table_R).any(axis=1))[0])
     H[i0] -= ctx.fermi * np.eye(ctx.n_orb)
-    orbs = np.asarray(ctx.centres, float) @ np.linalg.inv(ctx.lattice)
+    orbs = np.asarray(ctx.image_positions, float) @ np.linalg.inv(ctx.lattice)
     tau_cart = np.asarray(orbs, float) @ ctx.lattice
     tau = np.stack([tau_cart @ frame["e1"], tau_cart @ frame["e2"]], axis=1)
     diag = obs.QgeomTable(ctx.table_R, H, ctx.lattice, frame, tau=tau)

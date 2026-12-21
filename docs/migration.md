@@ -1,5 +1,75 @@
 # Migration notes
 
+## Unreleased: hop images by the atoms, Landau-Zener readouts per band
+
+**Every Wannier step gives other numbers between the k-points of its run.** The default
+`ws_correction: auto` now places the supercell images of the long hops by the atoms (the
+new option `atoms`). It used to follow wannier90, which measures from each function's own
+centre ([Images of the long hops](generator_services.md#images-of-the-long-hops)).
+
+- On the run's own k-points nothing changes. Between them the model keeps the crystal's
+  symmetry and no longer depends on how the orbital axes were drawn. That is the reason for
+  the change. It does not stand in for a denser k-mesh: against DFT bands between the mesh
+  points, five of seven stored models came closer, one stayed and one went 9 % farther.
+- `QUEER_WANNIER_AHC` is the exception: its `auto` stays wannier90's own rule, so that its values
+  remain postw90's.
+- A saved workflow or preset that names `auto` changes too. The mode an earlier run recorded
+  in `model.ws_correction.mode` gives its numbers back: `recompute`, `file` or `off`.
+- Compare like with like: wannier90, postw90 and WannierBerri use the functions' centres
+  (`recompute`, or `file` with a staged `_wsvec.dat`), WannierTools no images (`off`).
+  `QUEER_WEYL` moves its nodes by the same few meV.
+- Orbitals sit where the images are counted from, so without position matrices the Berry
+  curvature and the quantum metric change as well.
+- `model.ws_correction` counts the functions on atoms. `validation` gains `symmetry`, how
+  far the model breaks the run's own symmetries between its k-points, and
+  `image_placement`. `ws_no_atoms`, `ws_image_placement_shift` and `model_breaks_symmetry`
+  are new warnings.
+- The parity comparator judges `ws_correction` by the mode a run used. A reference whose
+  `auto` meant `recompute` needs a candidate run with `recompute`.
+- In the library, `interpolation="sites"` is the same rule for `WannierModel.from_directory`,
+  workflow configurations and finite-field family manifests, which accept `win` files and
+  an `interpolation` key. `queer.io.wannier.site_positions` assigns functions to atoms. The
+  library's own defaults stay.
+
+`QUEER_LZ_HALL` feels the images most, because it reads the curvature of one small avoided
+crossing. In a threefold film driven along a mirror line, and against each order's largest
+value in the sweep, the DC current and the second harmonic were up to a third off, weaker
+even harmonics up to 44 % and odd ones up to 4 %. The step keeps its settings, writes one
+more file and has one new setting and one new option:
+
+- `Out/lz_hall_readouts.json` stores the Berry readout of band c, of band v and their
+  difference from the one preparation. It is listed after the earlier outputs. The band
+  the preset does not read costs one more field scan and harmonic projection.
+- `hall_metric_dipole` (default false) adds the metric-dipole readout of the same
+  tunnelled population: its total, the quantum-metric-dipole term and the additional
+  interband contribution, for c, v and their difference. It about doubles the line
+  preparation, adds four passes, and is refused with `hall_preset: physical`.
+  `lz_metric_dipole_not_perturbative` warns when the field admixes the pair partner or
+  another band beyond first order, `lz_metric_dipole_cancels` when the field lines
+  cancel and the stored readout is a null result.
+- `hall_preset` accepts `physical_eq8`: the electron's conventions on the populations
+  of Eqs. 7, 8, 10 and 11.
+- The step reads the hops from `wannier90_tb.dat` when it is staged beside `_hr.dat`
+  (`model.hopping_file`), which keeps the digits `_hr.dat` rounds away.
+- `conventions` in `Out/lz_hall.json` keeps its three texts (`Ec` names the branch-point
+  exponent for `physical`) and gains `charge_sign`, `prefactor`, `figure_scale`,
+  `spin_degeneracy`, `kubo_factor`, `berry_band`, `metric`, `ec_method`, `drift`,
+  `transverse_axis`, `berry_curvature`, `dc`, `electron_relation` and `readouts`. The
+  result block gains `readouts_file` and `metric_dipole`.
+- `valleys[].flags` now holds the flags of the valley's lines, layout and field scans.
+  It was always empty: the step read a key the calculator does not write.
+- `hall_preset: physical` no longer ends in an internal error on its first line with a
+  crossing: each line's `Ec_V_m` is its branch-point exponent.
+- A `hall_field_max_V_m` at which no k-point tunnels gives a zero response and the warning
+  `lz_no_tunnelling`. It was a `queer_bad_params` error, so the far-from-critical members of
+  a field sweep ended failed.
+- A model or setting the response has no formulation for is `queer_bad_params` (it was
+  `queer_numerical_error`, or an internal error when found before the lines).
+- `queer.finite_field`: `J`, `hall` and `harmonics` take `readout=` and `band=`;
+  `conventions.metric_dipole` and `quadrature.dk_induced` are new options. Default
+  calls are unchanged. Preparation caches of earlier versions are not reused, as after
+  any change of the engine's sources.
+
 ## QUEER 1.8.9: the anomalous Hall conductivity of a Wannier model as a Generator step
 
 - `QUEER_WANNIER_AHC` (new, QUEER only) integrates `ahc` on the model of a WANNIER run over

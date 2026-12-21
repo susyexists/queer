@@ -12,22 +12,29 @@ driver does before any step runs:
 - the lattice PythTB reads from the driver's rewritten ``.win`` (ten decimals;
   a Bohr cell converted with the driver's factor) and the centres as written;
 - the HR table divided by its degeneracies, in lexicographic translation order;
-- the Wigner-Seitz correction: a staged wsvec file under ``auto`` or ``file``;
-  else ``recompute`` (wannier90 3.x images over ``mp_grid`` supercells) or
-  ``off``. ``auto`` scores both against ``_band.dat`` inside the comparison
-  window by their largest in-window deviation, a tie going to ``recompute``;
-  without the band files it follows ``ws_hint`` and the ``.win``'s
-  ``use_ws_distance`` (wannier90 3.x default: on). Without ``mp_grid`` the
-  correction is off;
+- the Wigner-Seitz correction. The Wannier run fixes a hop only up to a supercell
+  vector; ``auto`` (= ``atoms``) shares it equally among its nearest images between
+  the two atoms its functions sit on, and puts the model's orbitals at the atoms too.
+  The result keeps the crystal's symmetry between the k-points of the run and does not
+  depend on how the orbital axes are drawn, which one function's own centre cannot
+  give. wannier90 3.x measures from those centres: ``recompute`` applies its rule over
+  ``mp_grid`` supercells, ``file`` takes a staged wsvec file, ``off`` leaves the table
+  as written. ``auto`` falls back to them where the atoms or ``mp_grid`` are unknown: a
+  staged wsvec file, else the closer of ``recompute`` and ``off`` to ``_band.dat``
+  inside the comparison window, a tie going to ``recompute``, else ``ws_hint`` and the
+  ``.win``'s ``use_ws_distance`` (wannier90 3.x default: on);
 - periodic directions from the raw table (or ``periodic_dirs``), hops folded off
   the vacuum axes, and the averaged Hermitian model with PythTB's cutoffs. The
   model block records ``hermiticity_weyl_bound``, which bounds every eigenvalue
   difference between that model and PythTB's, the positive half of the table
   completed by its conjugates.
 
-:meth:`WannierStepContext.validate` adds the driver's checks: the deviation from
-``_band.dat`` (warning and failure thresholds), whether E_F lies in the frozen
-window, the folded table's Hermiticity error and the hopping decay.
+:meth:`WannierStepContext.validate` adds the checks: the deviation from ``_band.dat``
+(warning and failure thresholds), whether E_F lies in the frozen window, the folded
+table's Hermiticity error, the hopping decay and the symmetries of the run's own levels
+that the model breaks between its k-points. Under ``atoms`` it is wannier90's own choice
+of images that is held to the ``_band.dat`` thresholds, since that says whether the files
+belong together; how far the model's bands lie from ``_band.dat`` is reported beside it.
 :meth:`WannierStepContext.resolve_occupation` classifies the gap on the driver's
 mesh plus the band path for the steps that need an occupied band set.
 """
@@ -43,6 +50,7 @@ import numpy as np
 
 from ...execution import ExecutionOptions
 from ...io.wannier import (
+    SITE_TIE_TOLERANCE_A,
     WannierData,
     WinData,
     band_path_breaks,
@@ -54,9 +62,12 @@ from ...io.wannier import (
     read_centres_xyz,
     read_hr,
     read_labelinfo,
+    read_tb_hopping,
+    read_tb_layout,
     read_win,
     read_wsvec,
     recompute_wsvec,
+    site_positions,
     unfold_from_wsvec,
 )
 from ...models.wannier import WannierModel
@@ -75,8 +86,9 @@ from .estimators import (
     unwrap_centres,
 )
 from .memory import ParallelPlanner, model_fixed_bytes
+from .mesh_symmetry import MESH_POINTS, crystal_operations, symmetry_report
 from .plots import display_labels_for
-from .pythtb_params import STEP_WANNIER_AHC, WannierStepParameters
+from .pythtb_params import STEP_LZ_HALL, STEP_WANNIER_AHC, WannierStepParameters
 from .results import (
     APPROXIMATION_NOTE,
     ERR_BAD_PARAMS,
@@ -88,10 +100,14 @@ from .results import (
     WARN_BAND_DAT_DEVIATION,
     WARN_BAND_DAT_MISSING,
     WARN_FERMI_OUTSIDE_FROZEN,
+    WARN_MODEL_SYMMETRY,
     WARN_PLOT_SKIPPED,
     WARN_SMALL_GAP,
+    WARN_TB_NOT_USED,
     WARN_WS_ASSUMED_DEFAULT,
+    WARN_WS_NO_ATOMS,
     WARN_WS_NO_MP_GRID,
+    WARN_WS_PLACEMENT,
     RunLog,
     RunnerError,
     RunRecord,
@@ -101,6 +117,7 @@ from .results import (
 SEEDNAME = "wannier90"
 WIN_FILENAME = f"{SEEDNAME}.win"
 HR_FILENAME = f"{SEEDNAME}_hr.dat"
+TB_FILENAME = f"{SEEDNAME}_tb.dat"
 CENTRES_FILENAME = f"{SEEDNAME}_centres.xyz"
 BAND_KPT_FILENAME = f"{SEEDNAME}_band.kpt"
 BAND_DAT_FILENAME = f"{SEEDNAME}_band.dat"
@@ -111,6 +128,10 @@ REQUIRED_INPUTS: tuple[str, ...] = (WIN_FILENAME, HR_FILENAME, CENTRES_FILENAME)
 WIN_WINDOW_KEYS: tuple[str, ...] = ("dis_froz_min", "dis_froz_max", "dis_win_min", "dis_win_max")
 # The deviation statistics an automatic Wigner-Seitz decision reports per candidate.
 WS_SCORE_KEYS: tuple[str, ...] = ("in_window_max_meV", "in_window_rms_meV", "max_meV")
+# Steps that read the hops from _tb.dat when it is staged. A step with a PythTB counterpart
+# keeps _hr.dat, which is all the counterpart reads.
+FULL_DIGIT_STEPS: tuple[str, ...] = (STEP_LZ_HALL,)
+HR_ROUNDING_EV = 2e-6
 DEFAULT_WS_SEARCH_SIZE = 2
 DEFAULT_WS_DISTANCE_TOL = 1e-5
 # The driver's Bohr radius and the decimals of the cell it writes for PythTB.
@@ -175,6 +196,11 @@ def _lexicographic(data: WannierData) -> WannierData:
     )
 
 
+def _closest_rule(scores: Mapping[str, Mapping[str, Any]]) -> str:
+    """The rule with the smallest in-window deviation from ``_band.dat``, a tie going to ``recompute``."""
+    return min(scores, key=lambda name: (scores[name]["in_window_max_meV"] or 0.0, name != "recompute"))
+
+
 class WannierStepContext:
     """The model of one QUEER Wannier step, built and checked with the Generator driver's semantics.
 
@@ -186,8 +212,10 @@ class WannierStepContext:
     default). ``memory_bytes`` fixes the memory the parallel plans see.
 
     After :meth:`build_model`: ``win``; ``lattice`` (PythTB's) and ``centres``
-    (Cartesian Å as written); ``fermi``; ``reference``, wannier90's own bands
-    relative to E_F with their k-points and ticks, or None; ``ws_report``;
+    (Cartesian Å as written); ``image_positions``, the centres or, under ``atoms``, the
+    functions' atoms: the Wigner-Seitz images were placed from them and the model has its
+    orbitals there; ``fermi``; ``reference``, wannier90's own bands relative to E_F with
+    their k-points and ticks, or None; ``ws_report``;
     ``periodic`` and ``folded_axes``; the folded table ``table_R``/``table_H``
     (degeneracy and image weights applied, before averaging and cutoffs); the
     averaged Hermitian ``model``; ``spinors``; ``species_names`` and
@@ -197,9 +225,13 @@ class WannierStepContext:
     win: WinData
     lattice: np.ndarray
     centres: np.ndarray
+    atom_species: list[str]
+    atoms: np.ndarray
+    image_positions: np.ndarray
     fermi: float
     n_orb: int
     reference: dict[str, Any] | None
+    file_deviation: dict[str, Any] | None
     ws_report: dict[str, Any]
     periodic: list[int]
     hr_degeneracy: dict[tuple[int, ...], int]
@@ -282,17 +314,20 @@ class WannierStepContext:
         started = time.time()
         raw = _lexicographic(read_hr(self._path(HR_FILENAME)))
         self.record.record_input(HR_FILENAME)
-        centres, _ = read_centres_xyz(self._path(CENTRES_FILENAME))
+        raw, hopping_file = self._with_full_digits(raw)
+        centres, atoms = read_centres_xyz(self._path(CENTRES_FILENAME))
         self.record.record_input(CENTRES_FILENAME)
         self.n_orb = int(raw.nbnd)
         if len(centres) != self.n_orb:
             raise ValueError(
                 f"{CENTRES_FILENAME} holds {len(centres)} Wannier centres for {self.n_orb} Wannier functions"
             )
-        self.centres = np.array(centres, dtype=float)
+        self.centres = self.image_positions = np.array(centres, dtype=float)
+        self.atom_species, self.atoms = self._crystal(atoms)
+        self.file_deviation = None
         n_raw = len(raw.translations)
         self.log(
-            f"read {HR_FILENAME}: {self.n_orb} Wannier functions, {n_raw} R vectors "
+            f"read {hopping_file}: {self.n_orb} Wannier functions, {n_raw} R vectors "
             f"({time.time() - started:.1f}s)"
         )
         # wannier90's own R set and degeneracies before any correction: a _tb.dat of the
@@ -326,7 +361,7 @@ class WannierStepContext:
             self.table_R,
             self.table_H,
             lattice=self.lattice,
-            centres=self.centres,
+            centres=self.image_positions,
             fermi_energy=self.fermi,
             hermitize="average",
             imag_onsite_tol=ONSITE_IMAG_TOL_EV,
@@ -367,11 +402,40 @@ class WannierStepContext:
             "source_wannier_job_id": self.params.get("source_wannier_job_id"),
             "reference_band_job_id": self.params.get("reference_band_job_id"),
         }
+        if hopping_file != HR_FILENAME:
+            self.results["model"]["hopping_file"] = hopping_file
         self.log(
             f"model: N={self.n_orb}, periodic {self.periodic}, spinors={self.spinors}, "
             f"E_F={self.fermi:.4f} eV ({self.params.get('fermi_source')}), "
             f"WS={report.get('mode')} ({time.time() - started:.1f}s)"
         )
+
+    def _with_full_digits(self, raw: WannierData) -> tuple[WannierData, str]:
+        """The same hops from the run's ``_tb.dat`` when the step uses it and it was staged, and the file's name.
+
+        ``_hr.dat`` keeps six decimals of an eV; beside a gap of a few meV that rounding alone moves a
+        curvature by tens of Å². A ``_tb.dat`` that is not the same run's is left aside with a warning.
+        """
+        path = self._path(TB_FILENAME)
+        if self.step not in FULL_DIGIT_STEPS or not path.exists():
+            return raw, HR_FILENAME
+        try:
+            layout = read_tb_layout(path)
+            if not layout.lines_ok or layout.expected_bytes != layout.actual_bytes:
+                raise ValueError("truncated, or not in wannier90 3.1's format")
+            fine = _lexicographic(read_tb_hopping(path, layout))
+            same = np.array_equal(fine.translations, raw.translations)
+            same = same and np.array_equal(fine.degeneracies, raw.degeneracies)
+            if not same or np.max(np.abs(fine.hopping - raw.hopping)) > HR_ROUNDING_EV:
+                raise ValueError(f"its hops are not those of {HR_FILENAME}")
+        except (OSError, ValueError, IndexError) as error:
+            self.record.warn(
+                WARN_TB_NOT_USED,
+                f"{TB_FILENAME} is not used ({error}): the hops keep the six decimals of {HR_FILENAME}.",
+            )
+            return raw, HR_FILENAME
+        self.record.record_input(TB_FILENAME)
+        return fine, TB_FILENAME
 
     def _read_reference(self) -> dict[str, Any] | None:
         """wannier90's own interpolated bands (relative to E_F), when both band files were staged."""
@@ -396,61 +460,96 @@ class WannierStepContext:
             "tick_labels": [label for tick, label in zip(ticks, labels) if 0 <= tick < n],
         }
 
+    def _crystal(self, listed) -> tuple[list[str], np.ndarray]:
+        """The atoms the centres file lists, else the step's structure: species and Cartesian Å, or none."""
+        if listed:
+            return [str(name) for name, _ in listed], np.array([position for _, position in listed], float)
+        structure = self.params.get("structure")
+        try:
+            species = [str(name) for name in structure["species"]]
+            positions = np.asarray(structure["cart"], dtype=float).reshape(-1, 3)
+            if len(species) == len(positions):
+                return species, positions
+        except (TypeError, KeyError, ValueError):
+            pass
+        return [], np.zeros((0, 3))
+
+    def _images(self, data: WannierData, mode: str):
+        """wannier90 3.x images over ``mp_grid`` supercells, by the functions' centres or by their atoms."""
+        positions = self.centres
+        tolerance = float(self.win.ws_distance_tol or DEFAULT_WS_DISTANCE_TOL)
+        if mode == "atoms":
+            positions, tolerance = self.image_positions, max(tolerance, SITE_TIE_TOLERANCE_A)
+        return recompute_wsvec(
+            data,
+            positions,
+            self.lattice,
+            self.win.mp_grid,
+            search_size=int(self.win.ws_search_size or DEFAULT_WS_SEARCH_SIZE),
+            distance_tolerance=tolerance,
+        )
+
+    def _band_dat_score(self, table: tuple[np.ndarray, np.ndarray]) -> dict[str, Any]:
+        """How far a table's bands lie from wannier90's own ones, staged in ``_band.dat``."""
+        assert self.reference is not None
+        bands = table_band_energies(*table, self.reference["kpoints"]) - self.fermi
+        window = comparison_window(self.windows, self.fermi)
+        return band_deviation(bands, self.reference["energies"], window)
+
     def _ws_correct(self, raw: WannierData) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-        """The Wigner-Seitz corrected table and its report, by the driver's selection rules."""
-        mode = self.image_rule
+        """The Wigner-Seitz corrected table and its report: by the atoms, or by wannier90's own rule."""
+        requested = self.image_rule
         report: dict[str, Any] = {"requested": str(self.params.get("ws_correction") or "auto").lower()}
-        if self._path(WSVEC_FILENAME).exists() and mode in ("auto", "file"):
+        by_atoms = requested in ("auto", "atoms") and bool(self.win.mp_grid)
+        if by_atoms and not len(self.atoms):
+            self.record.warn(
+                WARN_WS_NO_ATOMS,
+                f"{CENTRES_FILENAME} lists no atoms and the step has no structure: the images of the hops "
+                "follow wannier90's own rule, which can break the crystal's symmetry between its k-points.",
+            )
+            by_atoms = False
+        if not by_atoms and self._path(WSVEC_FILENAME).exists() and requested in ("auto", "file"):
             wsvec = read_wsvec(self._path(WSVEC_FILENAME))
             translations, hopping = unfold_from_wsvec(raw, wsvec)
             self.record.record_input(WSVEC_FILENAME)
             report["mode"] = "wsvec_file"
             report["hermiticity_error"] = table_hermiticity(translations, hopping)[0]
             return translations, hopping, report
-        mp_grid = self.win.mp_grid
-        search = int(self.win.ws_search_size or DEFAULT_WS_SEARCH_SIZE)
-        tolerance = float(self.win.ws_distance_tol or DEFAULT_WS_DISTANCE_TOL)
-        centres, lattice = self.centres, self.lattice
 
         def unchanged() -> tuple[np.ndarray, np.ndarray]:
             return normalized_hopping(raw, "standard")
 
         def recomputed() -> tuple[np.ndarray, np.ndarray]:
-            images = recompute_wsvec(
-                raw, centres, lattice, mp_grid, search_size=search, distance_tolerance=tolerance
-            )
-            return normalized_hopping(raw, "ws_distance", images)
+            return normalized_hopping(raw, "ws_distance", self._images(raw, "recompute"))
 
         candidates: dict[str, Callable[[], tuple[np.ndarray, np.ndarray]]] = {"off": unchanged}
-        if mp_grid:
+        if self.win.mp_grid:
             candidates["recompute"] = recomputed
-        elif mode != "off":
+        elif requested != "off":
             self.record.warn(
                 WARN_WS_NO_MP_GRID,
                 "The .win has neither mp_grid nor a kpoints block: the Wigner-Seitz correction cannot be "
                 "recomputed and is off.",
             )
-        if mode == "off" or len(candidates) == 1:
+        if requested == "off" or len(candidates) == 1:
             report["mode"] = "off"
             translations, hopping = unchanged()
             return translations, hopping, report
-        if mode == "recompute":
+        if requested == "recompute":
             translations, hopping = recomputed()
             report["mode"] = "recompute"
             report["hermiticity_error"] = table_hermiticity(translations, hopping)[0]
             return translations, hopping, report
 
+        if by_atoms:
+            return self._placed_by_atoms(raw, candidates, report)
         if self.reference is not None:
-            window = comparison_window(self.windows, self.fermi)
             scores: dict[str, dict[str, Any]] = {}
             tables: dict[str, tuple[np.ndarray, np.ndarray]] = {}
             for name, build in candidates.items():
                 tables[name] = build()
-                bands = table_band_energies(*tables[name], self.reference["kpoints"]) - self.fermi
-                scores[name] = band_deviation(bands, self.reference["energies"], window)
-            best = min(
-                scores, key=lambda name: (scores[name]["in_window_max_meV"] or 0.0, name != "recompute")
-            )
+                scores[name] = self._band_dat_score(tables[name])
+            best = _closest_rule(scores)
             report.update(
                 mode=best,
                 selected_by="band_dat",
@@ -473,6 +572,41 @@ class WannierStepContext:
             report["hermiticity_error"] = table_hermiticity(translations, hopping)[0]
         return translations, hopping, report
 
+    def _placed_by_atoms(
+        self,
+        raw: WannierData,
+        candidates: Mapping[str, Callable[[], tuple[np.ndarray, np.ndarray]]],
+        report: dict[str, Any],
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        """The table whose images every function takes from its atom.
+
+        Its eigenvalues at the k-points of the Wannier run are those of every other
+        placement; between them it keeps the symmetry that permutes the atoms. With
+        ``_band.dat`` staged, the closer of wannier90's own rules is scored too
+        (``file_deviation``): it still says whether the files belong together.
+        """
+        self.image_positions, atoms = site_positions(self.centres, self.atoms, self.lattice)
+        offsets = np.linalg.norm(self.image_positions - self.centres, axis=1)
+        report.update(
+            mode="atoms",
+            functions_on_atoms=int(np.count_nonzero(atoms >= 0)),
+            functions_on_own_centres=int(np.count_nonzero(atoms < 0)),
+            largest_centre_offset_A=float(offsets.max()),
+        )
+        if report["requested"] == "auto":
+            report["selected_by"] = "atoms_known"
+        translations, hopping = normalized_hopping(raw, "ws_distance", self._images(raw, "atoms"))
+        report["hermiticity_error"] = table_hermiticity(translations, hopping)[0]
+        if self.reference is not None:
+            scores = {name: self._band_dat_score(build()) for name, build in candidates.items()}
+            best = _closest_rule(scores)
+            self.file_deviation = dict(scores[best], rule=best)
+            scores["atoms"] = self._band_dat_score((translations, hopping))
+            report["scores"] = {
+                name: {key: score[key] for key in WS_SCORE_KEYS} for name, score in scores.items()
+            }
+        return translations, hopping, report
+
     def ws_apply(self, translations, stack) -> tuple[np.ndarray, np.ndarray]:
         """The Wigner-Seitz correction and vacuum fold that built ``table_H``, applied to another table.
 
@@ -491,17 +625,9 @@ class WannierStepContext:
             vectors, matrices = unfold_from_wsvec(
                 data, read_wsvec(self._path(WSVEC_FILENAME)), operators=matrices
             )
-        elif mode == "recompute":
-            images = recompute_wsvec(
-                data,
-                self.centres,
-                self.lattice,
-                self.win.mp_grid,
-                search_size=int(self.win.ws_search_size or DEFAULT_WS_SEARCH_SIZE),
-                distance_tolerance=float(self.win.ws_distance_tol or DEFAULT_WS_DISTANCE_TOL),
-            )
+        elif mode in ("recompute", "atoms"):
             stacked = WannierData(vectors, matrices, data.degeneracies)
-            vectors, matrices = normalized_hopping(stacked, "ws_distance", images)
+            vectors, matrices = normalized_hopping(stacked, "ws_distance", self._images(data, mode))
         return fold_vacuum_axes(vectors, matrices, self.periodic)
 
     # ------------------------------------------------------- validation
@@ -518,6 +644,10 @@ class WannierStepContext:
             options = self.parallel("validation", 2, len(kpoints))
             bands = self.model.energies(kpoints, execution=options).T
             deviation = band_deviation(bands, self.reference["energies"], window)
+            placement = None
+            if self.file_deviation is not None:
+                placement, deviation = deviation, self.file_deviation
+                out["image_placement"] = placement
             out["band_dat"] = dict(deviation, available=True, n_k=int(len(bands)))
             warn = self.params.get("validation_warn_meV")
             fail = self.params.get("validation_fail_meV")
@@ -535,6 +665,14 @@ class WannierStepContext:
                     WARN_BAND_DAT_DEVIATION,
                     f"Model bands differ from wannier90_band.dat by up to {worst:.1f} meV inside the frozen "
                     "window.",
+                )
+            moved = (placement or {}).get("in_window_max_meV") or 0.0
+            if warn is not None and moved > float(warn):
+                self.record.warn(
+                    WARN_WS_PLACEMENT,
+                    f"With the images of the hops placed by the atoms, bands inside the frozen window move by "
+                    f"up to {moved:.1f} meV from wannier90's own interpolation: between its k-points the "
+                    "model is uncertain by about that much, and a denser k-mesh on the WANNIER run narrows it.",
                 )
         else:
             out["band_dat"] = {"available": False}
@@ -555,7 +693,31 @@ class WannierStepContext:
                 )
         out["hermiticity_error"] = table_hermiticity(self.table_R, self.table_H)[0]
         out["localization"] = self._localization()
+        out["symmetry"] = self._symmetry()
         self.results["validation"] = out
+
+    def _symmetry(self) -> dict[str, Any] | None:
+        """How far the model breaks, between the k-points of its run, the symmetries of the run's own levels."""
+        if not self.win.mp_grid or not len(self.atoms):
+            return None
+        options = self.parallel("symmetry", 2, MESH_POINTS)
+
+        def energies(points):
+            return self.model.energies(points, execution=options).T
+
+        window = comparison_window(self.windows, self.fermi)
+        mesh = [n if axis in self.periodic else 1 for axis, n in enumerate(self.win.mp_grid)]
+        candidates = crystal_operations(self.lattice, self.atoms, self.atom_species, self.periodic)
+        report = symmetry_report(energies, candidates, mesh, self.periodic, window)
+        warn = self.params.get("validation_warn_meV")
+        if warn is not None and (report["max_meV"] or 0.0) > float(warn):
+            self.record.warn(
+                WARN_MODEL_SYMMETRY,
+                f"Between the k-points of the Wannier run the model breaks symmetries of the run's own levels "
+                f"by up to {report['max_meV']:.1f} meV (rms {report['rms_meV']:.1f} meV): anything finer than "
+                "that is not resolved. A denser k-mesh on the WANNIER run narrows it.",
+            )
+        return report
 
     def _localization(self) -> dict[str, Any]:
         """Decay of the largest hopping with the distance between centres unwrapped across the vacuum."""

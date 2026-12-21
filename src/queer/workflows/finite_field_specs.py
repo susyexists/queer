@@ -27,6 +27,7 @@ FINITE_FIELD_INPUTS = {
     "tb",
     "centres",
     "wout",
+    "win",
 }
 _COMMON = {
     "model",

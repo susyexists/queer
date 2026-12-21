@@ -95,6 +95,8 @@ class Conventions:
     figure_scale: float = 1.0  # 1/(4 pi) reproduces the paper's plotted J^{N w}
     charge_sign: int = 1  # +1: paper's hbar dk/dt = +eE; -1: physical electrons
     vlc_reference: str = "computed"
+    # also tabulate the induced-curvature kernels of bands c and v (metric-dipole readouts of J)
+    metric_dipole: bool = False
 
     def __post_init__(self):
         _coerce(self)
@@ -109,6 +111,7 @@ class Conventions:
                 "(M=-1.0215e-3 eV) to reproduce the paper's critical field"
             )
         _positive("figure_scale", self.figure_scale)
+        _boolean("metric_dipole", self.metric_dipole)
 
 
 @dataclass(frozen=True)
@@ -186,10 +189,11 @@ class Quadrature:
     k_patch: float = (
         1e-5  # below this |k| the near-Gamma precision patch is used, 1/A (FP64 is accurate above)
     )
+    dk_induced: float = 2e-6  # central-difference step of the induced-curvature kernels, 1/A
 
     def __post_init__(self):
         _coerce(self)
-        for name in ("du", "dmin", "p_cut", "rtol", "k_patch"):
+        for name in ("du", "dmin", "p_cut", "rtol", "k_patch", "dk_induced"):
             _positive(name, getattr(self, name))
         if self.t_max is not None:
             _positive("t_max", self.t_max)

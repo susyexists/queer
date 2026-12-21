@@ -3,17 +3,49 @@
  "status": "ok",
  "step_type": "PYTHTB_QGEOM",
  "provenance": {
-  "core_sha256": "0efcc4b3079266a8d35644d3d06f648857e31d86b12be173c6f03298a5d505c0",
-  "params_sha256": "46525ad4b944158aed1d474ac1ea394e76af8df1e5a8f6b85040020c5a9c8daf",
-  "python": "3.12.12",
-  "numpy": "2.5.4",
+  "core_sha256": "0828d14e1a5809ed72242f74162afa90abc2ad0bc84d246ae3e137c8b50abc50",
+  "params_sha256": "b51b39a0dab58f2abbd54ebc034d43f8bfc58aaa8d84eadb3aaebdeaaeac80ce",
+  "python": "3.13.5",
+  "numpy": "2.5.3",
   "host": "golden",
-  "cpus": 16,
-  "memory_available_bytes": 18953916416,
+  "cpus": 4,
+  "memory_available_bytes": 534540505088,
   "pythtb": "2.0.2",
   "scipy": "1.18.1",
   "matplotlib": "3.11.2",
+  "numeric_environment": {
+   "python": "3.13.5",
+   "numpy": "2.5.3",
+   "scipy": "1.18.1",
+   "machine": "x86_64",
+   "simd": [
+    "AVX512_ICL",
+    "X86_V3",
+    "X86_V4"
+   ],
+   "blas": [
+    {
+     "internal_api": "openblas",
+     "library": "libscipy_openblas-5f890258.so",
+     "version": "0.3.31.dev",
+     "architecture": "SkylakeX",
+     "threading_layer": "pthreads",
+     "num_threads": 1
+    },
+    {
+     "internal_api": "openblas",
+     "library": "libscipy_openblas64_-f48b354e.so",
+     "version": "0.3.34.106.0",
+     "architecture": "SkylakeX",
+     "threading_layer": "pthreads",
+     "num_threads": 1
+    }
+   ],
+   "openblas_coretype": null
+  },
   "qgeom_sha256": "4fb51a38691931f2b687d731619a21ae2caa094b1dd4681d1d97073041f23ee3",
+  "occupation_sha256": "f2e72384d4fa865a6247c32684f128c09f74357d18e120a386742feef27c01a8",
+  "images_sha256": "305a0a7428e67bef0ff267087d01f885628c2d12e851f8e6254b69d3ae6ee4e8",
   "inputs": {
    "wannier90.win": {
     "bytes": 939,
@@ -66,12 +98,12 @@
     "processes": 1
    }
   ],
-  "wall_seconds": 1.0,
-  "peak_rss_bytes": 222986240,
+  "wall_seconds": 1.93,
+  "peak_rss_bytes": 239808512,
   "peak_worker_rss_bytes": 0
  },
  "citation": "T. Cole, S. Coh and D. Vanderbilt, Python Tight Binding (PythTB), doi:10.5281/zenodo.12721315",
- "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+ "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
  "model": {
   "num_wann": 3,
   "n_R": 25,
@@ -107,21 +139,8 @@
   "fermi_energy": -0.35,
   "fermi_source": "reference_band",
   "ws_correction": {
-   "requested": "auto",
-   "mode": "off",
-   "selected_by": "band_dat",
-   "scores": {
-    "off": {
-     "in_window_max_meV": 4.89815832338536e-06,
-     "in_window_rms_meV": 2.517551041386232e-06,
-     "max_meV": 4.89815832338536e-06
-    },
-    "recompute": {
-     "in_window_max_meV": 337.7806753410275,
-     "in_window_rms_meV": 101.95045260149162,
-     "max_meV": 337.7806753410275
-    }
-   }
+   "requested": "off",
+   "mode": "off"
   },
   "cutoffs": {
    "min_hopping_norm": null,
@@ -148,7 +167,7 @@
    "dis_win_min": -6.0,
    "dis_win_max": 6.0
   },
-  "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+  "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
   "pythtb_version": "2.0.2",
   "source_wannier_job_id": "job-wannier",
   "reference_band_job_id": "job-band"
@@ -175,7 +194,7 @@
   }
  },
  "qgeom": {
-  "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+  "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
   "approximation_level": "diagonal_position",
   "conventions": {
    "omega": "-2 Im Q",
@@ -228,8 +247,8 @@
    "state_at_cnp": "insulator",
    "mu_cnp_meV": {
     "0K": -69.99999998692863,
-    "5K": -69.99999999220867,
-    "20K": -99.9440958357102,
+    "5K": -69.99999999207232,
+    "20K": -99.94435570222402,
     "60K": -131.92519531485314
    }
   },
@@ -363,8 +382,8 @@
     }
    ],
    "smeared_check_rel": 0.0029131800518160523,
-   "wall_seconds": 0.4,
-   "step_seconds": 0.6
+   "wall_seconds": 0.7,
+   "step_seconds": 1.1
   },
   "occupied": {
    "applicable": true,
@@ -452,7 +471,7 @@
      "theta0_deg": 19.161249457375956,
      "chi_mA_nm_per_V2": {
       "wpd_1_m05": -1.428502447513832e-21,
-      "lka_2_m05": -7.074330719666636e-05,
+      "lka_2_m05": -7.074330719666635e-05,
       "qk_05_m1": 0.00010611496079499952
      },
      "chi_err": {
@@ -461,7 +480,7 @@
       "qk_05_m1": 0.0
      },
      "sigma_xy_e2_h": 0.0017888661095725226,
-     "density_cm2": 24991414540487.203
+     "density_cm2": 24991414540486.793
     },
     "CNP": {
      "mu_meV": -69.99999999999999,
@@ -478,56 +497,56 @@
       "lka_2_m05": 0.0,
       "qk_05_m1": 0.0
      },
-     "sigma_xy_e2_h": 3.6212533423949175e-05,
-     "density_cm2": -164.09281590178227
+     "sigma_xy_e2_h": 3.621253342394917e-05,
+     "density_cm2": -166.96444018006346
     },
     "max_A3": {
      "mu_meV": 150.0,
-     "A3_A_per_eV": 0.009419405182889706,
+     "A3_A_per_eV": 0.009419405182889707,
      "A3_err": 0.0,
-     "theta0_deg": 45.69693698551248,
+     "theta0_deg": 45.69693698551249,
      "chi_mA_nm_per_V2": {
       "wpd_1_m05": 0.0,
-      "lka_2_m05": -0.00022928102005491217,
-      "qk_05_m1": 0.0003439215300823682
+      "lka_2_m05": -0.00022928102005491223,
+      "qk_05_m1": 0.0003439215300823683
      },
      "chi_err": {
       "wpd_1_m05": 0.0,
       "lka_2_m05": 0.0,
       "qk_05_m1": 0.0
      },
-     "sigma_xy_e2_h": -0.008819628950065713,
-     "density_cm2": 98145563997135.45
+     "sigma_xy_e2_h": -0.008819628950065724,
+     "density_cm2": 98145563997136.69
     }
    },
    "20K": {
     "E_F": {
      "mu_meV": 0.0,
-     "A3_A_per_eV": 0.0029062392917097615,
+     "A3_A_per_eV": 0.00290623929170976,
      "A3_err": 0.0,
-     "theta0_deg": 19.197117986586363,
+     "theta0_deg": 19.197117986586374,
      "chi_mA_nm_per_V2": {
-      "wpd_1_m05": -4.346871996115597e-21,
-      "lka_2_m05": -7.074178213899243e-05,
-      "qk_05_m1": 0.00010611267320848863
+      "wpd_1_m05": -2.2015567732844192e-21,
+      "lka_2_m05": -7.074178213899237e-05,
+      "qk_05_m1": 0.00010611267320848857
      },
      "chi_err": {
       "wpd_1_m05": 0.0,
       "lka_2_m05": 0.0,
       "qk_05_m1": 0.0
      },
-     "sigma_xy_e2_h": 0.0017837571406334096,
-     "density_cm2": 24995417961447.617
+     "sigma_xy_e2_h": 0.0017837571406334092,
+     "density_cm2": 24995417961448.848
     },
     "CNP": {
      "mu_meV": -99.99999999999999,
-     "A3_A_per_eV": 1.3765938445665115e-14,
+     "A3_A_per_eV": 1.376593844566556e-14,
      "A3_err": 0.0,
-     "theta0_deg": 12.404720915064702,
+     "theta0_deg": 12.404720915064667,
      "chi_mA_nm_per_V2": {
-      "wpd_1_m05": 5.591014575669137e-33,
-      "lka_2_m05": -3.350814990492789e-16,
-      "qk_05_m1": 5.026222485739182e-16
+      "wpd_1_m05": 6.056932456974884e-33,
+      "lka_2_m05": -3.3508149904928977e-16,
+      "qk_05_m1": 5.026222485739346e-16
      },
      "chi_err": {
       "wpd_1_m05": 0.0,
@@ -535,24 +554,24 @@
       "qk_05_m1": 0.0
      },
      "sigma_xy_e2_h": 3.621253342962787e-05,
-     "density_cm2": -130.65890466179414
+     "density_cm2": -130.04355660216245
     },
     "max_A3": {
      "mu_meV": 150.0,
-     "A3_A_per_eV": 0.009441958246003376,
+     "A3_A_per_eV": 0.009441958246003374,
      "A3_err": 0.0,
-     "theta0_deg": 45.68829038785038,
+     "theta0_deg": 45.688290387850394,
      "chi_mA_nm_per_V2": {
       "wpd_1_m05": 0.0,
       "lka_2_m05": -0.00022982999201393332,
-      "qk_05_m1": 0.0003447449880208999
+      "qk_05_m1": 0.0003447449880209
      },
      "chi_err": {
       "wpd_1_m05": 0.0,
       "lka_2_m05": 0.0,
       "qk_05_m1": 0.0
      },
-     "sigma_xy_e2_h": -0.008820289631910132,
+     "sigma_xy_e2_h": -0.008820289631910136,
      "density_cm2": 98148666317923.39
     }
    },
@@ -577,13 +596,13 @@
     },
     "CNP": {
      "mu_meV": -130.0,
-     "A3_A_per_eV": 4.1380428113600146e-10,
+     "A3_A_per_eV": 4.13804281135991e-10,
      "A3_err": 0.0,
-     "theta0_deg": 18.144462214817008,
+     "theta0_deg": 18.144462214818365,
      "chi_mA_nm_per_V2": {
-      "wpd_1_m05": 0.0,
-      "lka_2_m05": -1.0072554034972018e-11,
-      "qk_05_m1": 1.510883105245803e-11
+      "wpd_1_m05": 3.285457309020168e-28,
+      "lka_2_m05": -1.0072554034971765e-11,
+      "qk_05_m1": 1.510883105245765e-11
      },
      "chi_err": {
       "wpd_1_m05": 0.0,

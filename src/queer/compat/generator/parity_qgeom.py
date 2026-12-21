@@ -13,7 +13,7 @@ when those values differ, which fails them.
 **Producer.** A PythTB reference must come from a kernel whose code is the vendored
 one (:data:`QGEOM_KERNELS`: ``provenance.qgeom_sha256`` 4fb51a38…, or 20586ac3…,
 the same kernel without two unused names) and a core whose quantum-geometry code is
-the vendored one (:data:`QGEOM_CORES`, 56fda912… to 5a69b834…); any other revision
+the vendored one (:data:`QGEOM_CORES`, 56fda912… to 0828d14e…); any other revision
 is ``not_comparable``.
 
 **Replay.** The adaptive mesh is the integration's sampling, so it must be the
@@ -140,6 +140,8 @@ QGEOM_CORES = frozenset(
         "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963",
         # The small-gap note moved into the occupation module.
         "5a69b8345538bfa76588648bb97a46ed680f75ac424ac79dc069015bbf1f04ce",
+        # The images of the hops moved into their own module and are placed by the atoms.
+        "0828d14e1a5809ed72242f74162afa90abc2ad0bc84d246ae3e137c8b50abc50",
     }
 )
 RELATIVE = 1e-8
@@ -288,9 +290,7 @@ class QgeomComparison(_Comparison):
 
     def __init__(self, family: str, reference: RunDirectory, candidate: RunDirectory):
         super().__init__(family, reference, candidate)
-        self.producer_warning_codes = frozenset(
-            {WARN_QGEOM_PROBE, WARN_DFT_FROZEN_MISMATCH, WARN_DFT_EIG_UNREADABLE}
-        )
+        self.producer_warning_codes |= {WARN_QGEOM_PROBE, WARN_DFT_FROZEN_MISMATCH, WARN_DFT_EIG_UNREADABLE}
         self.queer_only_outputs = frozenset({VERTICES_FILE, FULL_RESPONSE_FILE})
         self.ties: dict[str, str] = {}
         # Per temperature: the candidate's mu_CNP minus the reference's (eV).

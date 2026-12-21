@@ -14,10 +14,12 @@ import numpy as np
 
 from ..geometry.lattice import validated_lattice
 from ..physics.constants import WANNIER_BOHR_ANGSTROM as BOHR_ANGSTROM
+from .wannier_ws import SITE_TIE_TOLERANCE_A as SITE_TIE_TOLERANCE_A
 from .wannier_ws import ComputedWignerSeitzShifts, PackedWignerSeitzShifts
 from .wannier_ws import fold_vacuum_axes as fold_vacuum_axes
 from .wannier_ws import periodic_dirs_from_table as periodic_dirs_from_table
 from .wannier_ws import recompute_wsvec as recompute_wsvec
+from .wannier_ws import site_positions as site_positions
 from .wannier_ws import unfold_from_wsvec as unfold_from_wsvec
 
 _FLOAT_TOKEN = r"[+\-]?(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?|inf(?:inity)?|nan)"
@@ -70,7 +72,8 @@ def resolve_wannier_files(
     Explicit missing paths are retained to produce actionable file errors.
     With ``position="diagonal"`` a TB file is consumed only as the Hamiltonian
     source, so a companion ``_tb.dat`` is neither discovered nor accepted. A
-    ``.win`` file is consumed only when named and then supplies the lattice.
+    ``.win`` file is consumed when named, or by ``interpolation="sites"``, which
+    takes the mesh from it; it then supplies the lattice.
     """
     if position not in {"auto", "full", "diagonal"}:
         raise ValueError("position must be auto, full or diagonal")
@@ -102,10 +105,10 @@ def resolve_wannier_files(
         files["hr"] = hr_path
     if poscar is not None:
         files["poscar"] = (root / poscar).resolve()
-    if win is not None:
-        files["win"] = (root / win).resolve()
+    if win is not None or interpolation == "sites":
+        files["win"] = (root / win if win is not None else root / f"{seed}.win").resolve()
     wout_path = (root / wout).resolve() if wout is not None else root / f"{seed}.wout"
-    if wout is not None or ("tb" not in files and win is None and poscar is None and wout_path.exists()):
+    if wout is not None or ("tb" not in files and not {"win", "poscar"} & set(files) and wout_path.exists()):
         files["wout"] = wout_path.resolve()
     centres_path = (root / centres).resolve() if centres is not None else root / f"{seed}_centres.xyz"
     if centres is not None or centres_path.exists():
@@ -1079,6 +1082,28 @@ def read_tb_layout(path: str | Path) -> TbLayout:
     )
 
 
+def _tb_hopping_block(handle, layout: TbLayout) -> tuple[list[int], np.ndarray]:
+    n = layout.num_wann
+    handle.readline()
+    translation = [int(x) for x in handle.readline().split()]
+    v = np.array(handle.read(layout.h_line_bytes * n * n).split(), dtype=float).reshape(n, n, 4)
+    return translation, (v[:, :, 2] + 1j * v[:, :, 3]).T
+
+
+def read_tb_hopping(path: str | Path, layout: TbLayout) -> WannierData:
+    """The hopping of a ``_tb.dat`` whose :func:`read_tb_layout` checked out, as :func:`read_hr` gives it.
+
+    The position blocks stand behind it and are most of the file, so they are not read.
+    """
+    translations = np.zeros((layout.nrpts, 3), np.int64)
+    hopping = np.empty((layout.nrpts, layout.num_wann, layout.num_wann), complex)
+    with Path(path).open("rb") as handle:
+        handle.seek(layout.header_bytes)
+        for k in range(layout.nrpts):
+            translations[k], hopping[k] = _tb_hopping_block(handle, layout)
+    return WannierData(translations, hopping, np.asarray(layout.ndegen, np.int64))
+
+
 def read_tb_records(path: str | Path, layout: TbLayout) -> TbRecords:
     """Stream the blocks of a ``_tb.dat`` whose :func:`read_tb_layout` checked out.
 
@@ -1087,7 +1112,7 @@ def read_tb_records(path: str | Path, layout: TbLayout) -> TbRecords:
     """
     n, nr = layout.num_wann, layout.nrpts
     nn = n * n
-    lh, lr = layout.h_line_bytes, layout.r_line_bytes
+    lr = layout.r_line_bytes
     R = np.zeros((nr, 3), int)
     H = np.zeros((nr, n, n), complex)
     r = np.zeros((nr, n, n, 2), complex)
@@ -1095,10 +1120,7 @@ def read_tb_records(path: str | Path, layout: TbLayout) -> TbRecords:
     with Path(path).open("rb") as handle:
         handle.seek(layout.header_bytes)
         for k in range(nr):
-            handle.readline()
-            R[k] = [int(x) for x in handle.readline().split()]
-            v = np.array(handle.read(lh * nn).split(), dtype=float).reshape(n, n, 4)
-            H[k] = (v[:, :, 2] + 1j * v[:, :, 3]).T
+            R[k], H[k] = _tb_hopping_block(handle, layout)
         for k in range(nr):
             handle.readline()
             Rk = [int(x) for x in handle.readline().split()]

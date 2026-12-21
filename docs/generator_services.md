@@ -261,6 +261,61 @@ pairs absent from the file keep their hop at `R`, entries outside the table are
 ignored, and images already applied to the HR weights are refused. The strict
 `ws_distance` mode of `normalized_operators` requires a complete mapping instead.
 
+### Images of the long hops
+
+A Wannier run on an N x N mesh fixes its hops only up to a translation by N cells: on the
+run's own k-points every choice of image gives the same Hamiltonian, between them each
+choice gives another. A hop that reaches half that supercell has several equally near
+images, and they have to share it.
+
+The shares decide whether the model keeps the crystal's symmetry between the k-points, and
+whether it depends on how the orbital axes were drawn. Both hold only if all functions of
+one atom share alike, so one position per atom has to measure the distances. One function's
+own centre cannot: it is a single diagonal element of the atom's position matrix. p_x and
+p_y are displaced in different directions even in a perfectly symmetric crystal, and other
+axes move both. Three equivalent hops between the same two atoms then differ by a few
+thousandths of an angstrom, one of them wins, and a rotation that mixes the two functions
+is lost. The bands barely show it; the Berry curvature of a small avoided crossing does.
+
+`ws_correction` selects the rule, for every Wannier step. Only `QUEER_WANNIER_AHC` reads `auto` as
+wannier90's own rule, because its values are to be postw90's:
+
+| Value | Distance between | Symmetry between the k-points |
+|---|---|---|
+| `auto`, `atoms` | the atoms the functions sit on | kept |
+| `recompute`, `file` | the functions' own centres: wannier90's, postw90's and WannierBerri's rule | broken wherever a tie splits |
+| `off` | no images: the table as written, WannierTools' reading | broken wherever a hop between two atoms reaches the supercell's edge |
+
+- A function belongs to its nearest atom when every other atom image is more than twice as
+  far; any other function, such as a bond-centred one, keeps its own centre
+  (`queer.io.wannier.site_positions`). Images tie within 0.01 Å, which covers the rounding
+  of relaxed coordinates.
+- The model's orbitals sit at the same positions. Without position matrices the curvature
+  would otherwise depend on the orbital axes in the same way.
+- The Hamiltonian on the k-points of the Wannier run is untouched, unlike under a group
+  average, which moves the run's own levels too. What the model breaks between them is
+  then the run's own error: 0.015 meV (rms) in a TaAs model, on its k-points and off them.
+- `model.ws_correction` counts the functions on atoms and on their own centres and gives
+  the largest centre offset. With `_band.dat` staged it scores `off`, `recompute` and
+  `atoms`.
+- `validation.band_dat` stays the check that the staged files belong together, taken with
+  wannier90's own rule (`rule`). `validation.image_placement` is how far the model's bands
+  lie from `_band.dat`, and `ws_image_placement_shift` warns above `validation_warn_meV`:
+  the two placements differ by what the run's k-mesh leaves open.
+- `validation.symmetry` measures what is left. The run's own levels say which operations
+  of the crystal, with or without time reversal, are symmetries of the run (they agree
+  within 0.5 meV); `rms_meV` and `max_meV` are how far the model breaks those between the
+  k-points. `undecided` counts the operations a coarse mesh cannot tell from the others:
+  they are not judged. The remainder is the fit's own, and `model_breaks_symmetry` warns
+  above `validation_warn_meV`: nothing finer than that is resolved.
+- Atoms come from `_centres.xyz`, else from the step's structure. Without either the step
+  warns `ws_no_atoms` and follows wannier90: a staged `wsvec` file, else the closer of
+  `recompute` and `off` to `_band.dat`, else `ws_hint` and the `.win`.
+
+The library loader has the same rule as `interpolation="sites"`
+(`WannierModel.from_directory`, workflow configurations and family manifests); it needs the
+`.win` file for the mesh and a `_centres.xyz` with the atoms.
+
 ### Numerical ports of the PythTB engine
 
 The Generator's PythTB engine computes most of its results with its own NumPy
@@ -477,7 +532,9 @@ python scripts/validation/generator_replay.py \
 Bands use the saved fractional points, absolute energy reference, periodic axes
 and interpolation settings. Missing WS tables can be reconstructed with
 `queer.io.wannier.recompute_wsvec`, which retains unwrapped Cartesian centres,
-all tied nearest supercell images and HR degeneracy weights. Its Cartesian
+all tied nearest supercell images and HR degeneracy weights. With
+`site_positions` in place of the centres, the images keep the crystal's symmetry
+([Images of the long hops](#images-of-the-long-hops)). Its Cartesian
 distance search checks that omitted images cannot be closer and stores orbital
 images in compact numerical arrays. It can also normalize position operators
 with the same weights. The model's own input arrays and WS construction storage
@@ -535,7 +592,8 @@ nothing is compared:
   mode and its scores to 1e-6 meV, and the `_band.dat` deviations to 1e-6 meV;
 - equal effective step parameters when both parameter files are present: the step's
   keys with the driver defaults, ignoring `workers`, `chunk_size`, `time_budget_s`
-  and the order of the structure's atoms. When either file is missing, equal
+  and the order of the structure's atoms. `ws_correction` is judged by the Wigner-Seitz
+  mode it led to, because `auto` once meant wannier90's own images. When either file is missing, equal
   `params_sha256` digests are reported, otherwise the check is skipped;
 - the same Fermi energy and the same derived decisions: the Wigner-Seitz mode, metal
   or insulator, the occupied band count and its isolation, the occupation mode, the
@@ -575,7 +633,7 @@ A difference removed by one of these rules is classed `agree_after_convention`.
 | SLAB bulk check | the same mesh (`k_points`) and `metal` flag (a flip with a gap edge within 2 τ_E of E_F is documented); the bulk gap ≤ 2 τ_E; the overshoot of its edges and how close the closest band pair comes to the mesh's bound (its steps less half its gap) ≤ 4 τ_E (each a level plus half of two steps); the same Chern number (a difference where a run's Berry-phase step lies within 1e-6 rad of π is documented) and Berry-phase step ≤ 1e-6 rad |
 | SLAB edge crossings | the candidate's block equal to the flow recomputed from its own stored levels and weights, always. Against a weighted-flow reference: counts at E_F equal; status, method, tolerance and the failed `checks` equal (a reason that differs only in the values it prints is documented); flows ≤ 1e-9 × the larger stored level count; gap, step shift and sampled energies ≤ 4 τ_E (each is a level plus 1.5 differences of two). A difference is documented only where a decision of either run lies within tolerance of flipping there (`crossing_margins`, on both runs' levels): at an energy, an offset cost, a swap test of the set or its extension, a stray's or an unpartnered level's test against the reach, any level's distance from the reference the flow is taken at (the energy less 1e-5 eV), or a sample's distance from E_F against 1e-5 eV, ≤ 5 τ_E; a middle-half weight of a level taking part within 1e-6 of 1/4 or its first-half weight within 1e-6 of 1/2; a flow within the flow tolerance of a half-integer or of 0.1 from an integer. For a check of the whole gap its own decisions: E_F against the reach inside the sampled edges and the guaranteed ones (`gap_edge`), a non-bulk-like level entering or leaving the gap (`absence`), each level of the `hybridised` test against the gap, the evaluated span, 1/4 and its cluster's bound, each cluster cut against the reach, and any level in the gap against its edges, the flows against a half-integer (`varying`, `chern`), the bulk Berry-phase step against π/2 and π (`chern`, `berry_step`), the mesh's resolution (`k_mesh`: the two overshoots against half the sampled gap and the closest band pair's steps against half its gap, ≤ 10 τ_E, each guaranteed edge against E_F, ≤ 5 τ_E; also for `chern`, and for `absence` and `empty_window` with the Berry-phase step where the bulk Chern number is 0), and the guaranteed gap against empty (`guaranteed`). A status difference is documented only when every check that differs between the runs has such a decision, at the energies where it differs, or an alignment that sets the step shift could give another step shift (`step_shift`: a near-tie of offset costs or a level at E_F or at a provisional energy, giving a larger step or losing the one step that sets it), or, without a bulk gap, a middle-half weight that sets the gap lies within 1e-6 of 1/4 (`gap`), or the guaranteed gap could empty (`guaranteed`): each moves every sampled energy; or the bulk checks' metal flags flip at a gap edge. A check that differs only at a row one run has and the other has not is documented where both runs' `rows` decisions are near. The counts at E_F are documented on the decisions at E_F and on `step_shift`, `gap` and `guaranteed`. Sampled energies that differ are documented on the same grounds (status, `step_shift`, `gap`, `guaranteed`), and a different number of rows only where both runs place a sample within 5 τ_E of 1e-5 eV from E_F or of another sample, or the sampled range within 5 τ_E of empty (`rows`, both runs), or on `step_shift`, `gap`, `guaranteed`, a metal flag that flips at a gap edge, or a level at the window edge (`empty_window`). Against a nearest-energy reference: its counts equal the recount, documented only where moving the 1/2 threshold by 1e-6 changes the recount |
 | Model and validation blocks | float leaves ≤ 1e-6 relative (the worst is reported), other leaves equal; producer keys are skipped |
-| Warnings | the same codes: `warning_codes` when both runs record them, else codes classified from the messages. Reworded messages with the same codes, such as "PythTB bands" and "Model bands", are documented; plot warnings depend on the plotting environment and are not compared |
+| Warnings | the same codes: `warning_codes` when both runs record them, else codes classified from the messages. Reworded messages with the same codes, such as "PythTB bands" and "Model bands", are documented; plot warnings depend on the plotting environment, and `model_breaks_symmetry` and `ws_no_atoms` are one producer's own checks: neither is compared |
 
 **Classes and verdicts.** Every quantity is `agree`, `agree_after_convention`,
 `differs_documented`, `differs_unexplained` or `not_applicable`. The verdict is
@@ -587,14 +645,16 @@ schema's shape fails the check that reads it instead of stopping the comparison.
 report also lists the preconditions, the semantics profile, every flagged set and the
 quantities closest to their tolerance.
 
-**Goldens.** `tests/fixtures/generator_goldens` holds the driver's results on six
+**Goldens.** `tests/fixtures/generator_goldens` holds the driver's results on seven
 analytic cases (Haldane bands with a Fermi surface, Chern topology, bands-mode and
-fermi-mode Berry curvature and a ribbon; Kane-Mele Z2). The case module
+fermi-mode Berry curvature and a ribbon; Kane-Mele Z2; the Berry curvature of a layer
+whose functions sit off their atoms). The case module
 `tests/numerical/generator_golden_cases.py` rebuilds their inputs byte for byte,
 and the tests require every golden to pass against a fresh QUEER run with all input
 digests equal. `scripts/validation/generate_generator_goldens.py` regenerates them
 with the vendored driver under `uv run --no-project --python 3.12 --with
-pythtb==2.0.2 --with scipy --with matplotlib`.
+pythtb==2.0.2 --with scipy --with matplotlib`, or under an interpreter that has them
+(`--python`).
 
 ### Fillings and gaps of the PythTB engine
 
@@ -620,6 +680,9 @@ in-plane field and its harmonics under a drive E0 sin(theta), with
 python -m queer generator run --step QUEER_LZ_HALL --params queer_params.json
 ```
 
+- The hops come from the run's `_tb.dat` when it is staged (`model.hopping_file`): the six
+  decimals of `_hr.dat` move the curvature beside a gap of a few meV by tens of Å². A
+  `_tb.dat` of another run is left aside with the warning `tb_dat_not_used`.
 - The band pair is the last filled and first empty band of the filling above, which
   must be isolated; a spin-unpolarized model counts each band twice.
 - The field lies in the layer at `field_angle_deg` from the first in-plane lattice
@@ -635,21 +698,124 @@ python -m queer generator run --step QUEER_LZ_HALL --params queer_params.json
   lines; `window_tail_weight` and `window_limit` say what was left out and why.
 - The drive range is `hall_field_max_V_m`, else twice the smallest E_c or the largest
   range below it at which the valleys stay separate and local.
+  Where no k-point tunnels at a range asked for, the stored arrays are zero, `valleys` is
+  empty and the step warns `lz_no_tunnelling`.
   A default range is lowered until the windows hold the injected population to 1e-2
   (`relaxation_window`); a range they do not hold warns `lz_window_not_converged`.
 - Each valley's response (`hall_preset`, `relaxation_T1_ps`, `relaxation_T2_ps` with
   0 for no pure dephasing, `quadrature_du`) is prepared on the step's worker plan,
   by default with HHH's published-figure settings: `paper_figures`, T1 = 2 ps, T2 = 0,
-  du = 0.15, and 301 drive amplitudes. None of them depends on the material.
-  its lines checkpointed in `.lz_hall_cache`; `time_budget_s` stops the step with
+  du = 0.15, and 301 drive amplitudes. None of them depends on the material. Its lines
+  are checkpointed in `.lz_hall_cache`; `time_budget_s` stops the step with
   `queer_time_budget`, and a rerun resumes.
 - `lz_origin_frac` and `lz_window_invA` fix one valley by hand, to reproduce a
   published layout: on the Generator's own 5L MnBi2Te4 model at 0.086 V/A, HHH's
-  window, drive and step give its harmonics to 3e-7.
+  window, drive and step with `ws_correction: recompute` give its harmonics to 3e-7.
+- `hall_preset` is `paper`, `paper_figures`, `physical` or `physical_eq8`.
+  `physical_eq8` keeps the populations of Eqs. 7, 8, 10 and 11 (gap-minimum crossings,
+  the Eq. 8 exponent, no extra phase) and reads them with the electron's conventions:
+  charge sign -1, the e^2/(2 pi h) prefactor and Omega_c - Omega_v. `physical` adds the
+  branch-point exponent and the geometric, Stokes and twisted Landau-Zener phases; its
+  lines record that exponent as their `Ec_V_m`.
+- A model or setting the response has no formulation for is refused with
+  `queer_bad_params` and the reason; a line that fails numerically stays
+  `queer_numerical_error`.
 
 The step writes `Out/lz_hall.json` (valleys, each line's crossings, the current, the
 harmonics, and Omega_c, Omega_v and g^cv along each valley's field line) and
-`Out/lz_scan.json` (the E_c map), with their figures.
+`Out/lz_scan.json` (the E_c map), with their figures, and
+`Out/lz_hall_readouts.json` (below). Each valley's `flags` are the flags of its lines,
+its layout and its field scans, from the calculator's diagnostics.
+
+#### Readouts per band and the metric-dipole readout
+
+One preparation serves every readout. `Out/lz_hall.json` keeps the band the preset
+reads (`conventions.berry_band`). `Out/lz_hall_readouts.json` (schema
+`queer.lz_hall.readouts.v1`) stores each readout summed over the valleys, as
+`current_A_per_m`, `current_minus_field_A_per_m`, `a_A_per_m` and `b_A_per_m` on the
+file's `fields_V_m` and `orders`, shaped like the top-level arrays:
+
+- `readouts.berry.c`, `.v` and `.c_minus_v`: Eqs. 10-11 with Omega_c, with Omega_v and
+  with their difference, the electron and the hole it leaves. The preset's own band is
+  the top-level arrays themselves; the other one costs one more field scan and
+  harmonic projection; `c_minus_v` is c minus v.
+- `top_level` names the readout and band of `Out/lz_hall.json`, and
+  `harmonics_converged` says which projections met their tolerance.
+- `surviving_share`, for every stored readout: the largest |J| over the fields against
+  its largest value if every field line of every valley added with one sign. Near 0 the
+  lines cancel, as when a symmetry forbids the readout, and J is their remainder.
+
+`hall_metric_dipole` (boolean, default false) adds the Hall current of the
+field-induced Berry curvature of the same tunnelled population, the nonlinear response
+of Science doi:10.1126/science.adf1506. For a carrier band X,
+
+```text
+J(E) = -charge_sign * 2 * eE * J_HHH[W_X](E),    W = d_s K_ts - d_t K_ss,
+```
+
+where J_HHH[.] is the construction of Eqs. 10-11 with the kernel in place of the Berry
+curvature (the same populations, drift direction and prefactor), eE = e E in
+eV/Angstrom with its sign, s runs along the field and t along the transverse axis.
+
+- `readouts.metric_dipole.total`: K is the band's polarizability,
+  G_ab = sum over the other bands m of Re(A_a^{nm} A_b^{mn}) / (eps_n - eps_m), with
+  every band of the model: the general expression.
+- `readouts.metric_dipole.qmd`: K is the band's quantum metric over its gap to the
+  pair partner, the quantum-metric-dipole term.
+- `readouts.metric_dipole.aic`: total minus qmd, the additional interband
+  contribution. Each of the three holds `c`, `v` and `c_minus_v`.
+- The `metric_dipole` record holds `fd_step_invA` (the step of the central
+  differences behind W, 2e-6 1/A), `fd_change` (how much the kernel changes between
+  that step and twice it, on a subsample of every line), `other_band_share` (per
+  carrier band, the share of the kernel weight on nodes where a band other than the
+  pair partner is the nearest in energy, where a split taken with the nearest band
+  would differ; the total does not depend on the split), `validity`,
+  `other_band_validity` (both under Limits) and the `definitions`. The result block
+  repeats the four numbers with the prefix `metric_dipole_`, beside `readouts_file`,
+  `metric_dipole` and `metric_dipole_surviving_share` (the shares of `total`).
+- Cost: W needs three more geometry evaluations on every field line and a check on a
+  subsample. A line takes about three times as long, the preparation with its layout scan
+  about twice, and the readouts add four field scans and projections. The worker plan is
+  unchanged: the extra points go through the same bounded batches.
+- Refusals, all `queer_bad_params`: `hall_preset: physical` (the readout is defined
+  on the populations of Eqs. 7, 8, 10 and 11); a gap at a valley's origin below
+  1e-6 eV, which the near-Gamma precision patch serves without a polarizability; a
+  carrier band degenerate with another band on a node; a model whose geometry does not
+  come from an orthogonal Wannier table.
+- Symmetry: when an antiunitary mirror (a mirror with time reversal) leaves the field
+  axis invariant in k, acting as (k_s, k_t) -> (k_s, -k_t), the populations are even
+  in k_t and W is odd, so the lines at +t and -t cancel and every metric-dipole
+  readout vanishes. A small value there is a null result: it measures how well the
+  model keeps the mirror (and the quadrature). `lz_metric_dipole_cancels` warns when
+  less than 5% of the lines' contributions is left in `total` for every band. With the
+  field across that axis the readout is even in the field and the Berry readout odd.
+- Limits: the readout dresses the bands to first order in the field. `validity` is the
+  small parameter for the pair, (pi/2) E / E_c, at the strongest drive and the smallest
+  E_c: twice the amplitude the field admixes across the pair gap.
+  `other_band_validity` is the same number for the bands other than the partner, per
+  carrier band: 2 eE sqrt(g_ss - g^cv_ss) over the distance to the nearest of them,
+  averaged with the weight |W| of `total`. `lz_metric_dipole_not_perturbative` warns
+  when any of them exceeds 1: the drives above that are beyond the method, whatever the
+  run's convergence. Two bands split by little, such as a film's doublets near zero
+  displacement field, raise the second number while the first stays small. Bands
+  outside the Wannier manifold are missing from the sums, so `total` and `aic` are
+  those of the model's bands. A line carries the flag `induced_step_coarse` when, at one
+  of its nodes or crossings, the step is not small against the width on which a carrier
+  band's state turns.
+
+`conventions`, the same record in both files, states what the arrays mean:
+`charge_sign`, `prefactor`, `figure_scale`, `spin_degeneracy`, `kubo_factor`,
+`berry_band`, `metric` and `ec_method` as values, and as text `Ec` (Eq. 8, or the
+branch-point exponent that `physical` records per line), `drift` (k moves along
+charge_sign * sign(E) times the field axis), `transverse_axis`, `berry_curvature`
+(Omega = d_s A_t - d_t A_s), `dc` (a_0 is twice the DC current), `electron_relation`
+and one line per stored readout. The electron relation is
+J[charge_sign -1](E) = -J[charge_sign +1](-E) for the same band, prefactor, figure
+scale and spin degeneracy: the odd harmonics agree, the even harmonics and the DC
+current change sign. `kubo_factor` takes the stored arrays to the Kubo normalization
+e^2/(2 pi h): 2 for `paper_figures`, 1/(2 pi) for `paper`, 1 for the other two. The
+electron's current is kubo_factor * J(E) at charge sign -1 and -kubo_factor * J(-E)
+at +1.
 
 ### Weyl points (QUEER only)
 
@@ -713,8 +879,13 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   its nodes. `Out/weyl_nodes_checkpoint.json` holds the touching points from the end of
   the refinement until `Out/weyl_nodes.json` replaces it.
 - Against other codes: Z2Pack's sphere Chern numbers carry the same sign. WannierTools
-  2.7.2's `WeylChirality` reports the opposite sign (an exact two-node model shows it), and
-  WannierTools reads no `wsvec`, so compare its nodes with this step at `ws_correction: off`.
+  2.7.2's `WeylChirality` reports the opposite sign (an exact two-node model shows it).
+  Compare nodes like for like: `ws_correction: off` for WannierTools, which reads no
+  `wsvec`, and `recompute` or `file` for postw90 and WannierBerri.
+- `symmetry_breaking_eV` is small only for a model that keeps the crystal's symmetry between
+  its k-points ([Images of the long hops](#images-of-the-long-hops)). In a TaAs model the 16
+  W2 nodes, equal by symmetry, spread over 3.2 meV with `recompute`, 1.5 meV with `off` and
+  0.03 meV with `atoms`; all three find 8 + 16 nodes.
 
 The step writes the `weyl` block (counts, net chirality, orbits, E_F and the model's
 charge-neutral level at its electron count), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,
@@ -1178,14 +1349,16 @@ against an older driver reference, which records no BLAS build, every mesh diffe
 is `not_comparable`. For a QGEOM pair to be decisive on the Generator, the QUEER
 environment on the host must equal the PythTB one (the same Python, NumPy and SciPy
 wheels, which carry their OpenBLAS builds) on the same node type. Real Wannier models
-carry no exact symmetry (the production model is 9.2 meV from C3) and replay exactly
+carry no exact symmetry (the production model's images by the atoms leave C3 only the
+fit's own error) and replay exactly
 across kernels, so this matters for synthetic symmetric models and any future
 symmetric reference.
 
-**Goldens.** `qgeom_full_metal`, `qgeom_full_insulator`, `qgeom_diagonal_budget` and
-`qgeom_position_unavailable` (a generic three-band layer without exact symmetries, so
-no refinement decision depends on rounding) are the vendored driver's results under
-PythTB 2.0.2; the golden script also records the kernel's final vertex keys. QUEER
+**Goldens.** `qgeom_full_metal`, `qgeom_full_insulator`, `qgeom_diagonal_budget`,
+`qgeom_position_unavailable` and `displaced_qgeom` (a generic three-band layer without
+exact symmetries, so no refinement decision depends on rounding; the last one's
+functions sit off their atoms) are the vendored driver's results under PythTB 2.0.2;
+the golden script also records the kernel's final vertex keys. QUEER
 reproduces every vertex set, stop reason and quantity, also with OpenBLAS's
 Sandybridge, SkylakeX, Prescott, Nehalem and Barcelona kernels forced
 (`OPENBLAS_CORETYPE`); the `.eig` check differs, as documented, and under another

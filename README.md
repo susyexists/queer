@@ -56,7 +56,8 @@ roots override `QUEER_DATA_DIR` and `QUEER_RESULTS_DIR`; defaults are working-di
 `data/` and `results/`. Runtime storage never depends on the installation location.
 Use `inputs.material` to select `data/materials/<name>` through `QUEER_DATA_DIR`.
 Wannier workflows also accept `inputs.win`, `inputs.tb`, `inputs.centres` and
-`inputs.wout`, `parameters.interpolation="auto"` (chosen from the wsvec header) and
+`inputs.wout`, `parameters.interpolation` (`auto` follows the wsvec header, `sites` places the
+hops by the atoms and keeps the crystal's symmetry between the Wannier run's k-points) and
 `parameters.position` (`auto`, `full` from a TB file, or the centres-only `diagonal`).
 Every consumed file is checksummed with the run.
 

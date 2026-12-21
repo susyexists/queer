@@ -190,13 +190,45 @@ def test_a_flipped_wigner_seitz_mode_is_not_comparable(runs, tmp_path):
     reference, candidate = runs["haldane_bands"]
     candidate = copy(candidate, tmp_path / "candidate")
     document = read(candidate / QUEER_RESULTS)
-    assert document["model"]["ws_correction"]["mode"] == "recompute"
+    assert document["model"]["ws_correction"]["mode"] == "atoms"
     document["model"]["ws_correction"]["mode"] = "off"
     write(candidate / QUEER_RESULTS, document)
     report = compare("QUEER_BANDS", reference, candidate)
     assert report["verdict"] == NOT_COMPARABLE
     assert list(failed(report)) == ["derived_decisions"]
     assert "ws_mode" in failed(report)["derived_decisions"]
+
+
+def test_the_image_rule_is_compared_by_its_mode_not_by_its_name(tmp_path):
+    """``auto`` once meant wannier90's own images: such a reference needs a candidate asked for them."""
+    # The case's band file is the table's as written, far from either interpolation of it.
+    own = {"ws_correction": "recompute", "validation_fail_meV": 1000.0}
+    reference = run_case("displaced_berry", tmp_path / "reference", **own)
+    params = read(reference / "pythtb_params.json")
+    params["ws_correction"] = "auto"
+    write(reference / "pythtb_params.json", params)
+    document = read(reference / QUEER_RESULTS)
+    document["model"]["ws_correction"]["requested"] = "auto"
+    write(reference / QUEER_RESULTS, document)
+    candidate = run_case("displaced_berry", tmp_path / "candidate", **own)
+    assert compare("QUEER_BERRY", reference, candidate)["verdict"] == PASS
+    atoms = run_case("displaced_berry", tmp_path / "atoms", validation_fail_meV=1000.0)
+    report = compare("QUEER_BERRY", reference, atoms)
+    assert report["verdict"] == NOT_COMPARABLE
+    assert list(failed(report)) == ["derived_decisions"]
+
+
+def test_a_check_only_one_producer_makes_is_not_a_difference(runs, tmp_path):
+    reference, source = runs["haldane_bands"]
+    candidate = copy(source, tmp_path / "candidate")
+    document = read(candidate / QUEER_RESULTS)
+    document["warnings"] = ["the model breaks the run's own threefold axis by 8.0 meV"]
+    document["warning_codes"] = [parity.WARN_MODEL_SYMMETRY]
+    write(candidate / QUEER_RESULTS, document)
+    assert compare("QUEER_BANDS", reference, candidate)["verdict"] == PASS
+    document["warning_codes"] = [parity.WARN_BAND_DAT_DEVIATION]
+    write(candidate / QUEER_RESULTS, document)
+    assert compare("QUEER_BANDS", reference, candidate)["summary"]["unexplained"] == ["warnings"]
 
 
 def test_a_changed_edge_crossing_count_fails(runs, tmp_path):
@@ -779,6 +811,13 @@ def test_step_names_and_warning_codes():
         warning_code("PythTB bands differ from wannier90_band.dat by up to 6.0 meV") == "band_dat_deviation"
     )
     assert warning_code("path curvature plot skipped: no display") == "plot_skipped"
+    no_atoms = (
+        " lists no atoms and the step has no structure: the images of the hops follow wannier90's own rule"
+    )
+    assert warning_code(f"The centres file{no_atoms}") == "ws_no_atoms"
+    assert warning_code(f"wannier90_centres.xyz{no_atoms}") == "ws_no_atoms"
+    moved = "With the images of the hops placed by the atoms, bands inside the frozen window move by up to 8.0 meV"
+    assert warning_code(moved) == "ws_image_placement_shift"
     assert warning_code("path curvature skipped: no path") == "path_curvature_skipped"
     assert warning_code("berry_k3_0.png skipped: no display") == "plot_skipped"
     assert warning_code("something new") == "message:something new"

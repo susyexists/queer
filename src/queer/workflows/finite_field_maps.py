@@ -193,7 +193,7 @@ def split_harmonic_map(config):
                 if child_inputs["model"] == "wannier":
                     if "tb" in child_inputs and "hr" not in child_inputs:
                         child_inputs["hr"] = child_inputs["tb"]
-                    child_params["interpolation"] = "ws_distance" if "wsvec" in loader.files else "standard"
+                    child_params["interpolation"] = loader.interpolation
                 child_params["plane"] = {
                     key: getattr(loader.plane, key) for key in ("origin", "direction", "transverse")
                 }

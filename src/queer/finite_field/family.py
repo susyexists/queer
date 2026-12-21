@@ -2,9 +2,13 @@
 
 A manifest (JSON) lists the members:
     {"members": [{"label": "...", "D": <float>, "files": {"hr": "...", "tb": "...", "centres": "...",
-                  "wout": "...", "wsvec": "...", "grid": "..."}}, ...], "n_occ": <int, optional>}
+                  "wout": "...", "wsvec": "...", "win": "...", "grid": "..."}}, ...], "n_occ": <int, optional>,
+     "interpolation": <str, optional>}
 (paths relative to the manifest; a top-level list of members, or the key "models" as written by
-lattice_reg.write_synthetic_family, is also accepted). Members load lazily through picklable loaders
+lattice_reg.write_synthetic_family, is also accepted). "interpolation", for the family or one member, is an
+image rule of WannierModel.from_directory; "sites" keeps the crystal's symmetry between the k-points of the
+Wannier run. Without it a member with a wsvec file takes wannier90's own images and any other none.
+Members load lazily through picklable loaders
 (WannierLoader, GridLoader), so maps run in worker processes without shipping large H(R) arrays.
 Loader fingerprints hash the file contents (sha256), so harmonic-map caches survive restarts and
 notice regenerated files. "grid" names a GriddedGeometry NPZ (geometry/gridded.py, model frame):
@@ -53,19 +57,27 @@ def file_digest(path):
     return digest_file(Path(path))
 
 
-WANNIER_FILES = ("hr", "tb", "centres", "wout", "wsvec", "poscar")
+WANNIER_FILES = ("hr", "tb", "centres", "wout", "wsvec", "poscar", "win")
 GRID_FILE = "grid"
 _STAY = 0.25  # A: bonus for keeping an orbital's index in match_orbitals (co-located orbitals never swap)
 
 
 # ---- loaders ------------------------------------------------------------------------------------------
+def member_interpolation(files, requested=None):
+    """The image rule of a Wannier member: the manifest's, else the one its files imply."""
+    return requested or ("ws_distance" if files.get("wsvec") else "standard")
+
+
 class WannierLoader:
     """Load a native QUEER Wannier model and its reciprocal-plane view lazily."""
 
     kind = "wannier"
 
-    def __init__(self, files, n_occ=None, gauge=None, plane=None, band_pair=None, lattice=None):
+    def __init__(
+        self, files, n_occ=None, gauge=None, plane=None, band_pair=None, lattice=None, interpolation=None
+    ):
         self.files = {k: str(v) for k, v in files.items() if k in WANNIER_FILES and v}
+        self.interpolation = member_interpolation(self.files, interpolation)
         self.n_occ = n_occ
         self.gauge = gauge
         self.plane = FieldPlane.from_mapping(plane)
@@ -86,7 +98,8 @@ class WannierLoader:
             wout=self.files.get("wout"),
             poscar=self.files.get("poscar"),
             wsvec=self.files.get("wsvec"),
-            interpolation="ws_distance" if "wsvec" in self.files else "standard",
+            win=self.files.get("win"),
+            interpolation=self.interpolation,
         )
         if model.g_vec is None and self.lattice is not None:
             from ..geometry.lattice import reciprocal_lattice
@@ -104,6 +117,12 @@ class WannierLoader:
                 "plane": self.plane.describe(),
                 "band_pair": self.band_pair,
                 "lattice": self.lattice,
+                # Named only when the files do not imply it: the caches of other members stay valid.
+                **(
+                    {}
+                    if self.interpolation == member_interpolation(self.files)
+                    else {"interpolation": self.interpolation}
+                ),
             },
             {k: file_digest(v) for k, v in sorted(self.effective_files().items())},
         )
@@ -121,7 +140,8 @@ class WannierLoader:
             wout=self.files.get("wout"),
             poscar=self.files.get("poscar"),
             wsvec=self.files.get("wsvec"),
-            interpolation="ws_distance" if "wsvec" in self.files else "standard",
+            win=self.files.get("win"),
+            interpolation=self.interpolation,
         )
 
 
@@ -495,7 +515,10 @@ class ModelFamily:
             if "scfout" in files:
                 model_loader = OpenMXLoader(files, occ, member_plane, pair)
             elif "hr" in files or "tb" in files:
-                model_loader = WannierLoader(files, occ, gauge, member_plane, pair, top.get("lattice"))
+                images = entry.get("interpolation", top.get("interpolation"))
+                model_loader = WannierLoader(
+                    files, occ, gauge, member_plane, pair, top.get("lattice"), images
+                )
             if model_loader is not None and occ is None and pair is None:
                 raise ValueError(f"member {label!r}: n_occ or band_pair is required")
             loader = GridLoader(files[GRID_FILE]) if GRID_FILE in files else model_loader

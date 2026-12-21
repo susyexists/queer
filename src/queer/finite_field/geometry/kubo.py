@@ -7,7 +7,11 @@ With X^i = U^dag (dH/dk_i) U (i in {s, t}), for a band n:
 
 g^{cv} is the band-resolved (two-band) quantum metric of Eq. 8 (|A_x,cv|^2 = g_xx in Methods 6);
 the total metric of band n is sum_{m != n} g^{nm}. Only the rows n in {v, c} of X are formed, so
-the cost after `eigh` is O(n^2) per k-point.
+the cost after `eigh` is O(n^2) per k-point. On request the polarizability of band n is returned too:
+
+    G^n_ij       = sum_{m != n} Re(X^i_nm X^j_mn) / (eps_n - eps_m)^3                [A^2/eV]
+
+the same terms as the total metric with one more power of the signed gap.
 
 Degeneracy guard: pairs with |eps_n - eps_m| <= deg_tol are dropped from the sums and the k-point is
 flagged (deg_flag). For symmetry-protected crossings (e.g. the t_x sectors of Eq. 9 at VL = 0 on
@@ -45,6 +49,9 @@ class BandGeometry:
     deg_flag: np.ndarray  # (...,) bool
     eps: np.ndarray | None = None  # (..., n) all eigenvalues if requested
     extras: dict = field(default_factory=dict)
+    # polarizability of band v and of band c (module docstring), [ss, st, tt], A^2/eV, if requested
+    pol_v: np.ndarray | None = None  # (..., 3)
+    pol_c: np.ndarray | None = None  # (..., 3)
 
     @property
     def eps_g(self) -> np.ndarray:
@@ -90,6 +97,8 @@ class BandGeometry:
             r(self.deg_flag),
             None if self.eps is None else r(self.eps, (n,)),
             extras,
+            r(self.pol_v, (3,)),
+            r(self.pol_c, (3,)),
         )
 
 
@@ -127,13 +136,27 @@ def band_geometry(
     keep_eps: bool = False,
     max_chunk: int = 65536,
     mem_bytes: float = 256e6,
+    *,
+    polarizability: bool = False,
 ) -> BandGeometry:
     """Band geometry of the (v, c) pair at Cartesian (kx, ky) (1/A) for a field at `angle`.
 
     Returns arrays with the broadcast shape of (kx, ky). Wannier models in the "wysv" gauge (full
     position matrix) are routed to their covariant-velocity geometry (models/wannier.py).
+    polarizability=True also fills pol_v and pol_c, the metric terms over one more power of the gap.
     """
     if getattr(model, "native_band_geometry", False):
+        if polarizability:
+            return model.geometry(
+                kx,
+                ky,
+                angle=angle,
+                bands=bands,
+                deg_tol=deg_tol,
+                keep_eps=keep_eps,
+                mem_bytes=mem_bytes,
+                polarizability=True,
+            )
         return model.geometry(
             kx, ky, angle=angle, bands=bands, deg_tol=deg_tol, keep_eps=keep_eps, mem_bytes=mem_bytes
         )
@@ -152,6 +175,7 @@ def band_geometry(
     v_cv = np.empty((nk, 2), dtype=complex)
     deg = np.zeros(nk, dtype=bool)
     eps_all = np.empty((nk, n)) if keep_eps else None
+    pol = np.empty((nk, 2, 3)) if polarizability else None
     self_mask = np.zeros((2, n), dtype=bool)
     self_mask[0, v] = self_mask[1, c] = True
 
@@ -181,6 +205,10 @@ def band_geometry(
         deg[sl] = np.any((np.abs(d) <= deg_tol) & ~self_mask, axis=(-1, -2))
         if keep_eps:
             eps_all[sl] = eps
+        if pol is not None:
+            # the same separated partners as the metric, so a dropped pair is dropped from both
+            inv_d = np.where(ok, 1.0 / np.where(ok, d, 1.0), 0.0)
+            pol[sl] = np.stack([(gss * inv_d).sum(-1), (gst * inv_d).sum(-1), (gtt * inv_d).sum(-1)], axis=-1)
 
     geo = BandGeometry(
         out["eps_v"],
@@ -194,4 +222,6 @@ def band_geometry(
         deg,
         eps_all,
     )
+    if pol is not None:
+        geo.pol_v, geo.pol_c = pol[:, 0], pol[:, 1]
     return geo.reshape(shape)

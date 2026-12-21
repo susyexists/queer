@@ -59,6 +59,49 @@ also compare two step sizes. Model-validity flags and numerical-convergence
 flags remain separate, including strong-twist, unresolved phase, and finite
 window diagnostics.
 
+## Readouts of one preparation
+
+A prepared response serves several readouts of the same tunnelled population.
+`PreparedHallResponse.J`, `.hall` and `.harmonics` (and `HallCalculator.J`) take
+`readout=` and `band=`; the default call, `readout="berry"` with `band=None`, is the
+profile's own band (`conventions.berry`).
+
+- `readout="berry"` with `band="c"`, `"v"` or `"c_minus_v"`: Eqs. 10-11 with Ω of the
+  first empty band, of the last filled band, or their difference.
+- `conventions.metric_dipole = True` (default false) also tabulates, on every field
+  line, the induced-curvature kernels W = ∂ₛK_ts − ∂ₜK_ss of bands c and v, by central
+  differences of step `quadrature.dk_induced` (2e-6 Å⁻¹). The readouts are then
+  J = −charge_sign · 2 eE · J_HHH[W], with the populations, drift direction and
+  prefactor of the Berry readout and eE the force e·E in eV/Å with its sign:
+  `"metric_dipole"` (K is the band's polarizability, Σₘ Re(A_a A_b)/(εₙ − εₘ) over
+  every other band), `"metric_dipole_qmd"` (K is the band's quantum metric over its gap
+  to the pair partner) and `"metric_dipole_aic"` (their difference).
+- The option is part of the preparation signature, so its cache entries are its own.
+  A line prepared without it is refused by a run that has it; line checkpoints carry
+  the extra tables and each line's statistics (`LineSolution.md`: the step, its check
+  against twice the step, the kernel weight on nodes where another band is nearer than
+  the pair partner, and how strongly a field admixes those other bands).
+- Capability errors: a gridded geometry (no polarizability), the near-Γ precision
+  patch (a gap below its threshold at the plane origin), `use_symmetry_shortcuts`
+  (W is odd under the mirror a mirrored layout doubles), a model outside the
+  orthogonal Wannier fast path or the analytic models, and a carrier band degenerate
+  with another band on a node or stencil point.
+- `HallCalculator.uncancelled(E, readout=, band=)` is |J| if the lines' contributions
+  added with one sign. |J| over it is of order 1 for a readout the symmetry allows and
+  near 0 for one it forbids. `harmonics` uses it too: a named readout that cancels below
+  1e-3 of that size is converged against the size and not against its own rounding.
+- With an antiunitary mirror that leaves the field axis invariant the metric-dipole
+  readouts vanish; with the field across that axis they are even in the field and the
+  Berry readout is odd. This holds for populations that depend on |E| and the dynamical
+  phase only (`paper`, `paper_figures`, `physical_eq8`).
+- The readout is first order in (π/2) E / E_c, and in the same number for the bands other
+  than the pair partner, 2 eE |A| / |εₙ − εₘ|. It sums over the model's bands only.
+
+For every readout, J at charge sign −1 equals −J at charge sign +1 and field −E, for the
+same band, prefactor, figure scale and spin degeneracy. The Generator step
+`QUEER_LZ_HALL` stores these readouts in `Out/lz_hall_readouts.json` (see
+`docs/generator_services.md`).
+
 ## Workflow inputs
 
 | Workflow | Numerical product |
@@ -163,7 +206,11 @@ Geometry-only grids cannot supply wavefunction phases or Houston validation.
 
 Family manifests accept `n_occ` and `members`, with each member specifying
 `label`, numerical `D`, and `files` relative to the manifest. Supported file
-keys are `hr`, `tb`, `centres`, `wout`, `wsvec`, `poscar`, `scfout`, and `grid`.
+keys are `hr`, `tb`, `centres`, `wout`, `wsvec`, `win`, `poscar`, `scfout`, and `grid`.
+`interpolation`, for the family or one member, is an image rule of
+`WannierModel.from_directory`; `sites` keeps the crystal's symmetry between the k-points of
+the Wannier run and needs the member's `win` and `centres` files. Without it a member with a
+`wsvec` file takes wannier90's own images and any other none.
 `harmonic_map` accepts `normalize_by_Dc=true` for validated tracking or a
 specified nonzero numerical critical field. Every member retains its own
 diagnostics. Analytical maps instead specify `model_values` and

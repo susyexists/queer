@@ -14,7 +14,8 @@ QUEER step names are ``QUEER_BANDS``, ``QUEER_TOPOLOGY``, ``QUEER_BERRY``,
 accepted as aliases, so a saved PythTB parameter file replays unchanged.
 
 QUEER's own steps, ``QUEER_LZ_HALL``, ``QUEER_WEYL`` and ``QUEER_WANNIER_AHC``, have no PythTB
-counterpart; their run controls are :data:`QUEER_PARAM_KEYS`.
+counterpart; their run controls are :data:`QUEER_PARAM_KEYS`. ``hall_metric_dipole``
+(default false) adds the metric-dipole readouts to ``QUEER_LZ_HALL``.
 
 ``QUEER_QGEOM`` also accepts the driver's API-only quantum-geometry keys
 (:data:`API_PARAM_KEYS`) and two QUEER-only replay controls
@@ -151,6 +152,8 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "lz_scan_mesh": 96,
         "lz_origin_frac": None,
         "lz_window_invA": None,
+        # Off: the Berry readouts alone. On, the line preparation takes about twice as long.
+        "hall_metric_dipole": False,
         # The node search (QUEER_WEYL only).
         "weyl_mesh_spacing_invA": 0.03,
         "weyl_gap_tol_meV": 0.001,
@@ -286,6 +289,7 @@ LZ_HALL_KEYS = (
     "hall_preset",
     "quadrature_du",
     "lz_scan_mesh",
+    "hall_metric_dipole",
 )
 WEYL_KEYS = (
     "weyl_mesh_spacing_invA",
@@ -321,12 +325,13 @@ QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 )
 
 # The Generator catalog's kinds and bounds. ``ws_correction`` also accepts
-# ``file``, which the driver honours from a hand-written parameter file: the
-# wsvec file's own images when one is staged.
+# ``file``, which the driver honours from a hand-written parameter file (the
+# wsvec file's own images when one is staged), and ``atoms``, which places the
+# images by the atoms and is what ``auto`` means wherever the atoms are known.
 MODEL_FIELDS: Mapping[str, Mapping[str, Any]] = MappingProxyType(
     {
         "fermi_energy": {"kind": "number", "unit": "eV"},
-        "ws_correction": {"kind": "select", "options": ("auto", "recompute", "off", "file")},
+        "ws_correction": {"kind": "select", "options": ("auto", "recompute", "atoms", "off", "file")},
         "min_hopping_norm": {"kind": "number", "min": 0, "unit": "eV"},
         "max_distance": {"kind": "number", "min_exclusive": 0, "unit": "Angstrom"},
         "validation_warn_meV": {"kind": "number", "min": 0, "unit": "meV"},
@@ -387,9 +392,13 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "relaxation_T1_ps": {"kind": "number", "min_exclusive": 0, "unit": "ps"},
             # 0: no pure dephasing (T2 infinite), the published figures' setting.
             "relaxation_T2_ps": {"kind": "number", "min": 0, "unit": "ps"},
-            "hall_preset": {"kind": "select", "options": ("paper", "paper_figures", "physical")},
+            "hall_preset": {
+                "kind": "select",
+                "options": ("paper", "paper_figures", "physical", "physical_eq8"),
+            },
             "quadrature_du": {"kind": "number", "min_exclusive": 0},
             "lz_scan_mesh": {"kind": "integer", "min": 16, "max": 1024},
+            "hall_metric_dipole": {"kind": "boolean"},
         },
         STEP_WEYL: {
             "occupied_bands": {"kind": "integer", "min": 1},

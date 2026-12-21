@@ -18,6 +18,7 @@ from contextlib import nullcontext
 
 import numpy as np
 
+from ...capabilities import CapabilityError
 from .._multiplicity import validated_spin_degeneracy
 from ..models.base import field_frame
 from .kubo import BandGeometry, band_gap, band_geometry
@@ -141,17 +142,35 @@ class ModelGeometry:
             return np.zeros(np.shape(kx), dtype=bool)
         return np.hypot(kx, ky) < self.k_patch
 
-    def _evaluate(self, kx, ky, angle: float, s, t) -> BandGeometry:
-        """Geometry at Cartesian (kx, ky) for a field at `angle`; (s, t) are the same points in that frame."""
+    def _evaluate(
+        self, kx, ky, angle: float, s, t, *, keep_eps: bool = False, polarizability: bool = False
+    ) -> BandGeometry:
+        """Geometry at Cartesian (kx, ky) for a field at `angle`; (s, t) are the same points in that frame.
+
+        keep_eps and polarizability reach the float64 sum over states only: the precision patch has
+        neither all-band energies nor the polarizability kernel.
+        """
         kx, ky, s, t = np.broadcast_arrays(*(np.asarray(a, dtype=float) for a in (kx, ky, s, t)))
         near = self._near(kx, ky)
         if not near.any():
+            # keywords are added only when asked for, so the default call stays the one every model accepts
+            optional: dict = {}
+            if keep_eps:
+                optional["keep_eps"] = True
+            if polarizability:
+                optional["polarizability"] = True
             geo = band_geometry(
-                self.model, kx, ky, angle=angle, deg_tol=self.deg_tol, mem_bytes=self.mem_bytes
+                self.model, kx, ky, angle=angle, deg_tol=self.deg_tol, mem_bytes=self.mem_bytes, **optional
             )
             if self.energy_ref:
                 geo.eps_v, geo.eps_c = geo.eps_v - self.energy_ref, geo.eps_c - self.energy_ref
+                if geo.eps is not None:
+                    geo.eps = geo.eps - self.energy_ref
             return geo
+        if polarizability:
+            raise CapabilityError(
+                "The polarizability kernel is not available inside the near-Gamma precision patch"
+            )
         geo = _empty_geometry(kx.shape)
         far = ~near
         if far.any():
@@ -175,14 +194,109 @@ class ModelGeometry:
             return on_line(self.angle, float(tf[0]), mem_bytes=self.mem_bytes)
         return on_line(self.angle, float(tf[0]))
 
-    def geometry(self, s, t) -> BandGeometry:
-        """Band geometry at field-frame coordinates (broadcast shape of s and t)."""
+    def geometry(self, s, t, *, keep_eps: bool = False, polarizability: bool = False) -> BandGeometry:
+        """Band geometry at field-frame coordinates (broadcast shape of s and t).
+
+        keep_eps adds all eigenvalues (eps) and polarizability the kernels pol_v, pol_c; both exist only
+        where no point is served by the precision patch.
+        """
         s, t = np.broadcast_arrays(np.asarray(s, dtype=float), np.asarray(t, dtype=float))
         kx, ky = self.cartesian(s, t)
         with self._on_line(t):
+            if keep_eps or polarizability:
+                return self._evaluate(
+                    kx, ky, self.angle, s, t, keep_eps=keep_eps, polarizability=polarizability
+                )
             return self._evaluate(kx, ky, self.angle, s, t)
 
     __call__ = geometry
+
+    def induced_kernels(self, s, t, *, h: float, centre: BandGeometry | None = None) -> dict:
+        """Induced-curvature kernels W = d_s K_ts - d_t K_ss of the carrier bands, A^3/eV.
+
+        Central differences with step h (1/A) on the field-frame stencil (s +- h, t), (s, t +- h):
+            W = (K_st(s+h, t) - K_st(s-h, t) - K_ss(s, t+h) + K_ss(s, t-h)) / (2 h).
+        "wc", "wv": K = G, the polarizability of band c or v (all partner bands);
+        "qc", "qv": K = Q, the band's total quantum metric over the signed gap to its pair partner,
+        Q^c = g^c / (eps_c - eps_v) and Q^v = g^v / (eps_v - eps_c).
+        Each array has the broadcast shape of (s, t). `centre` is the geometry already evaluated at
+        (s, t); without it the centre points join the s-shifted call. CapabilityError: the precision
+        patch is in use, or a centre or stencil point is degenerate or not finite.
+        """
+        if self.patch is not None or self.precision_floor is not None:
+            raise CapabilityError(
+                "The induced-curvature kernels are not available with the near-Gamma precision patch "
+                f"(gap at the plane origin {self.gap_gamma:.3g} eV, patch threshold {self.patch_gap:g} eV): "
+                "the patch has no polarizability, and near a gap closing a fixed-step difference is not "
+                "a derivative"
+            )
+        h = float(h)
+        if not (math.isfinite(h) and h > 0):
+            raise ValueError("the finite-difference step h must be positive and finite (1/Angstrom)")
+        s, t = np.broadcast_arrays(np.asarray(s, dtype=float), np.asarray(t, dtype=float))
+        shape = s.shape
+        sf, tf = s.ravel(), t.ravel()
+        n = sf.size
+        if centre is not None and np.shape(centre.deg_flag) != shape:
+            raise ValueError("centre must be the geometry evaluated at the same (s, t)")
+
+        def check(flag, gap, tensors, ds, dt):
+            bad = np.asarray(flag, dtype=bool).ravel()
+            what = "a carrier band is degenerate with another band"
+            if not bad.any():
+                bad = ~np.isfinite(np.asarray(gap, dtype=float).ravel())
+                for tensor in tensors:
+                    bad = bad | ~np.isfinite(tensor.reshape(n, 3)).all(axis=-1)
+                what = "the geometry is not finite"
+            if bad.any():
+                i = int(np.flatnonzero(bad)[0])
+                raise CapabilityError(
+                    f"The induced-curvature kernels are undefined at s = {sf[i] + ds:.9g}, "
+                    f"t = {tf[i] + dt:.9g} 1/Angstrom: {what}; the single-band readout needs "
+                    "separated carrier bands"
+                )
+
+        def kernels(geo, part, ds, dt):
+            gap = np.asarray(geo.eps_g, dtype=float)[part]
+            tensors = [geo.pol_c[part], geo.pol_v[part], geo.g_c_total[part], geo.g_v_total[part]]
+            check(geo.deg_flag[part], gap, tensors, ds, dt)
+            return {
+                "wc": tensors[0],
+                "wv": tensors[1],
+                "qc": tensors[2] / gap[:, None],
+                "qv": tensors[3] / -gap[:, None],
+            }
+
+        # both s-shifted sets (and the centre, when it is not supplied) lie on the line of t, so one
+        # call keeps the line factorisation of the Bloch sums; t + h and t - h are one line each
+        along_s = [sf + h, sf - h] if centre is not None else [sf + h, sf - h, sf]
+        along = self.geometry(
+            np.concatenate(along_s), np.concatenate([tf] * len(along_s)), polarizability=True
+        )
+        up = self.geometry(sf, tf + h, polarizability=True)
+        down = self.geometry(sf, tf - h, polarizability=True)
+        if centre is None:
+            middle = slice(2 * n, 3 * n)
+            check(
+                along.deg_flag[middle],
+                np.asarray(along.eps_g, dtype=float)[middle],
+                [along.g_c_total[middle], along.g_v_total[middle]],
+                0.0,
+                0.0,
+            )
+        else:
+            check(centre.deg_flag, centre.eps_g, [centre.g_c_total, centre.g_v_total], 0.0, 0.0)
+        plus = kernels(along, slice(0, n), h, 0.0)
+        minus = kernels(along, slice(n, 2 * n), -h, 0.0)
+        above = kernels(up, slice(0, n), 0.0, h)
+        below = kernels(down, slice(0, n), 0.0, -h)
+        # components are [ss, st, tt]: index 1 is K_st = K_ts, index 0 is K_ss
+        return {
+            name: (
+                (plus[name][:, 1] - minus[name][:, 1] - above[name][:, 0] + below[name][:, 0]) / (2.0 * h)
+            ).reshape(shape)
+            for name in ("wc", "wv", "qc", "qv")
+        }
 
     def gap(self, s, t) -> np.ndarray:
         s, t = np.broadcast_arrays(np.asarray(s, dtype=float), np.asarray(t, dtype=float))

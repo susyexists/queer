@@ -292,6 +292,88 @@ def test_line_checkpoint_restores_without_numerical_recomputation(prepared_paper
     assert np.array_equal(restored.J([1e4, -2e4]), prepared_paper.J([1e4, -2e4]))
 
 
+def test_line_checkpoint_keeps_induced_tables_and_reads_archives_without_them(monkeypatch):
+    from queer.finite_field.transport.hall import READOUT_BANDS, READOUTS
+    from queer.finite_field.transport.lines import INDUCED_BANDS
+
+    model = FourBandModel(FourBandParams().at(0.5))
+    options = PAPER.with_(
+        **{
+            "conventions.metric_dipole": True,
+            "drive.E_min": 1e3,
+            "drive.E_max": 3e4,
+            "crossings.window": 0.002,
+            "crossings.scan_points": 65,
+            "quadrature.t_max": 0.0002,
+            "quadrature.du": 2.0,
+            "quadrature.dmin": 1e-7,
+            "quadrature.lam_per_decade": 4,
+        }
+    )
+    prepared = PreparedHallResponse(model, options, keep_nodes=True).prepare()
+    assert any(line.n for line in prepared.lines)
+    stored = {i: encode_line(line) for i, line in enumerate(prepared.lines)}
+    assert all(not array.dtype.hasobject for arrays, _ in stored.values() for array in arrays.values())
+    statistics = {"fd_step", "fd_change", "fd_diff", "fd_scale"}
+    statistics |= {key + band for key in ("wsum_", "wsum_other_", "wtotal_", "wdressed_") for band in "cv"}
+    all_tables = {(band, d) for band in ("c", "v", *INDUCED_BANDS) for d in (1, -1)}
+    for i, line in enumerate(prepared.lines):
+        arrays, metadata = stored[i]
+        assert set(metadata["md"]) == statistics
+        decoded = decode_line(arrays, metadata)
+        assert decoded.md == line.md and all(isinstance(value, float) for value in decoded.md.values())
+        assert set(decoded.tables) == set(line.tables) == all_tables
+        for name in ("tables", "F_inf", "M1"):
+            for key, value in getattr(line, name).items():
+                np.testing.assert_array_equal(getattr(decoded, name)[key], value, err_msg=f"{name} {key}")
+        for direction, segments in line.segments.items():
+            for kept, segment in zip(decoded.segments[direction], segments, strict=True):
+                assert set(kept.extra) == set(segment.extra) == set(INDUCED_BANDS)
+                for band in INDUCED_BANDS:
+                    np.testing.assert_array_equal(kept.extra[band], segment.extra[band], err_msg=band)
+    restored = PreparedHallResponse(model, options, keep_nodes=True)
+    monkeypatch.setattr(
+        "queer.finite_field.transport.hall.solve_line",
+        lambda *args, **kwargs: pytest.fail("A completed line was recomputed"),
+    )
+    restored.prepare(load_line=lambda i, t: decode_line(*stored[i]))
+    fields = [1e4, -2e4]
+    for readout in READOUTS:
+        for band in READOUT_BANDS:
+            request = {"readout": readout, "band": band}
+            assert np.array_equal(restored.J(fields, **request), prepared.J(fields, **request)), request
+            direct = restored.calculator.J_direct(fields, **request)
+            assert np.array_equal(direct, prepared.calculator.J_direct(fields, **request)), request
+    monkeypatch.undo()
+
+    # an archive written without the option keeps the earlier form and decodes to a line without tables
+    without = options.with_(**{"conventions.metric_dipole": False})
+    plain = PreparedHallResponse(model, without, keep_nodes=True).prepare()
+    earlier_keys = {
+        "offset",
+        "flags",
+        "crossing_flags",
+        "definition",
+        "crossing_kind",
+        "ddp_source",
+        "segment_bounds",
+        "phase_refinement",
+        "schema",
+    }
+    for line in plain.lines:
+        arrays, metadata = encode_line(line)
+        assert set(metadata) == earlier_keys
+        induced = [
+            name for name in arrays if "_extra_" in name or any(f"_{b}_" in name for b in INDUCED_BANDS)
+        ]
+        assert not induced, induced
+        decoded = decode_line(arrays, metadata)
+        assert decoded.md == {} and set(decoded.tables) == {(b, d) for b in ("c", "v") for d in (1, -1)}
+        assert all(segment.extra == {} for segments in decoded.segments.values() for segment in segments)
+    with pytest.raises(ValueError, match="no induced-curvature tables"):
+        PreparedHallResponse(model, options).prepare(load_line=lambda i, t: plain.lines[i])
+
+
 def test_physical_shortcuts_and_corrected_interference():
     model = FourBandModel(FourBandParams().at(1.8))
     cfg = PHYSICAL.with_(**{"quadrature.du": 0.45, "relaxation.T1": math.inf, "relaxation.T2": math.inf})

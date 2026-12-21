@@ -38,6 +38,18 @@ source_references = ["docs/generator_services.md#wannier90-inputs-of-the-pythtb-
 independent_tests = ["tests/numerical/test_wannier_ws_images.py::test_ws_images_match_independent_search_for_oblique_cell_with_off_centre_orbitals", "tests/numerical/test_wannier_ws_recompute.py::test_generic_k_hamiltonian_against_independent_exhaustive_image_sum"]
 
 [[equations]]
+id = "electronic.ws_images_by_site"
+expression = "tau_i -> r_a(i), the image of the atom nearest to tau_i, when 2*|tau_i - r_a| < |tau_i - r_b| for every other atom image r_b, else tau_i; then electronic.ws_distance_images with these positions"
+input_units = "tau and atom positions: angstrom"
+output_units = "angstrom"
+assumptions = ["Functions that a symmetry or a change of orbital axes mixes sit on one atom", "Images tie within 0.01 angstrom, above the rounding of relaxed coordinates"]
+conventions = ["H(k) on the Wannier run's own mesh does not depend on the placement; the model's orbitals sit at the same positions unless position matrices are loaded"]
+canonical = "queer.io.wannier_ws:site_positions"
+specialized_backends = []
+source_references = ["docs/generator_services.md#images-of-the-long-hops"]
+independent_tests = ["tests/numerical/test_wannier_image_sites.py::test_the_threefold_axis_survives_the_interpolation_only_with_images_placed_by_the_atoms", "tests/numerical/test_wannier_image_sites.py::test_the_placement_does_not_depend_on_how_the_orbital_axes_are_drawn", "tests/numerical/test_wannier_image_sites.py::test_a_boundary_hop_is_shared_alike_in_three_equivalent_directions"]
+
+[[equations]]
 id = "electronic.table_hermitization"
 expression = "H_avg(R) = (H(R) + H(-R)^dagger)/2; |E_n[H_avg](k) - E_n[H_pair](k)| <= sum_(R = 0 or R > 0) ||H(-R)^dagger - H(R)||_F"
 input_units = "H: eV; R: integer lattice translations"
@@ -242,6 +254,18 @@ source_references = ["docs/scientific_conventions.md#nonorthogonal-geometry-and-
 independent_tests = ["tests/numerical/test_band_pair_geometry.py::test_pair_metric_is_distinct_from_all_band_total", "tests/numerical/test_band_pair_geometry.py::test_nonorthogonal_covariance_and_same_channel_selection"]
 
 [[equations]]
+id = "geometry.band_polarizability"
+expression = "G_n,ab = Re sum_m!=n A_a,nm*A_b,mn/(E_n-E_m)"
+input_units = "A: angstrom; E: eV"
+output_units = "angstrom^2/eV"
+assumptions = ["Band n is separated from every other band at k", "The sum runs over the model's bands only"]
+conventions = ["The gap to each partner keeps its sign; no factor 2, which queer.physics.qgeom:layer_geometry includes"]
+canonical = "queer.finite_field.geometry.kubo:band_geometry"
+specialized_backends = ["queer.finite_field.native:NativePlaneModel._wannier_geometry"]
+source_references = ["docs/finite_field.md", "https://doi.org/10.1126/science.adf1506"]
+independent_tests = ["tests/numerical/test_finite_field_metric_dipole.py::test_polarizability_matches_massive_dirac_closed_form", "tests/numerical/test_finite_field_metric_dipole.py::test_wannier_fast_path_polarizability_matches_plain_sum_and_qgeom"]
+
+[[equations]]
 id = "response.length_gauge_density"
 expression = "rho_a(z) = [A_a*(f_m-f_n) + intrablock i*(df/dE)*hbar*v_a]/[z-(E_n-E_m)]"
 input_units = "z and E: eV; A: angstrom; hbar*v: eV*angstrom; temperature: kelvin"
@@ -288,6 +312,30 @@ canonical = "queer.finite_field.lz.propagation:two_crossing_population"
 specialized_backends = ["queer.finite_field.transport.kernels:_kernel_n2"]
 source_references = ["docs/finite_field.md"]
 independent_tests = ["tests/numerical/finite_field_reference/test_propagation.py::test_matches_explicit_density_matrix_products", "tests/numerical/test_finite_field_science.py::test_optional_compiled_response_matches_numpy"]
+
+[[equations]]
+id = "finite_field.induced_curvature"
+expression = "Omega1_X = -2*q*(e*E)*W_X; W_X = d_s K_X,ts - d_t K_X,ss"
+input_units = "K: angstrom^2/eV; s and t: inverse angstrom; e*E: eV/angstrom, signed; q: charge sign"
+output_units = "W: angstrom^3/eV; Omega1: angstrom^2"
+assumptions = ["First order in the field: small admixture across the pair gap and of every other band", "Carrier band X is separated from the other bands, above the gap of the near-Gamma precision patch"]
+conventions = ["Carrier of charge q*e with the potential energy -q*e*E*r_s; s along the field, t across it; Omega = -2*Im<d_s u|d_t u>", "K is the band polarizability (total) or the band's quantum metric over its signed gap to the pair partner (quantum metric dipole); their difference is the additional interband contribution"]
+canonical = "queer.finite_field.geometry.provider:ModelGeometry.induced_kernels"
+specialized_backends = []
+source_references = ["docs/finite_field.md", "https://doi.org/10.1126/science.adf1506"]
+independent_tests = ["tests/numerical/test_finite_field_metric_dipole.py::test_the_dressed_bands_gain_the_induced_curvature", "tests/numerical/test_finite_field_metric_dipole.py::test_induced_kernels_match_massive_dirac_closed_form", "tests/numerical/test_finite_field_metric_dipole.py::test_the_line_integral_of_the_induced_kernel_matches_the_closed_form"]
+
+[[equations]]
+id = "finite_field.metric_dipole_current"
+expression = "J[K,X](E) = -2*q*(e*E)*J_HHH[W_X[K]](E)"
+input_units = "E: V/m; W: angstrom^3/eV; q: charge sign"
+output_units = "sheet current: A/m"
+assumptions = ["Populations that depend on abs(E) and the dynamical phase only (Eqs. 7, 8, 10 and 11)"]
+conventions = ["J_HHH[F] is Eqs. 10-11 with F in place of the Berry curvature: the same populations, drift direction and prefactor", "J at q=-1 and field E is -J at q=+1 and field -E, for the same band and prefactor"]
+canonical = "queer.finite_field.transport.hall:HallCalculator.J"
+specialized_backends = ["queer.finite_field.transport.hall:HallCalculator.J_direct"]
+source_references = ["docs/finite_field.md", "docs/generator_services.md"]
+independent_tests = ["tests/numerical/test_finite_field_metric_dipole.py::test_metric_dipole_tables_match_direct_node_sums", "tests/numerical/test_finite_field_metric_dipole.py::test_field_along_the_mirror_line_gives_no_metric_dipole_current", "tests/numerical/test_finite_field_metric_dipole.py::test_field_across_the_mirror_line_gives_even_metric_dipole_and_odd_berry"]
 
 [[equations]]
 id = "finite_field.harmonic_projection"

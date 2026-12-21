@@ -3,16 +3,48 @@
  "status": "ok",
  "step_type": "PYTHTB_BERRY",
  "provenance": {
-  "core_sha256": "56fda912ba570e2293b3a9b4bf20d11038c64efa5d2f192c8ac03c615034e215",
+  "core_sha256": "0828d14e1a5809ed72242f74162afa90abc2ad0bc84d246ae3e137c8b50abc50",
   "params_sha256": "784e5678bba19faa7966b91d2cca10b743cc57d9354a53fd9043482495b30d3e",
-  "python": "3.12.12",
+  "python": "3.13.5",
   "numpy": "2.5.3",
   "host": "golden",
-  "cpus": 16,
-  "memory_available_bytes": 19683348480,
+  "cpus": 4,
+  "memory_available_bytes": 534545190912,
   "pythtb": "2.0.2",
   "scipy": "1.18.1",
   "matplotlib": "3.11.2",
+  "numeric_environment": {
+   "python": "3.13.5",
+   "numpy": "2.5.3",
+   "scipy": "1.18.1",
+   "machine": "x86_64",
+   "simd": [
+    "AVX512_ICL",
+    "X86_V3",
+    "X86_V4"
+   ],
+   "blas": [
+    {
+     "internal_api": "openblas",
+     "library": "libscipy_openblas-5f890258.so",
+     "version": "0.3.31.dev",
+     "architecture": "SkylakeX",
+     "threading_layer": "pthreads",
+     "num_threads": 1
+    },
+    {
+     "internal_api": "openblas",
+     "library": "libscipy_openblas64_-f48b354e.so",
+     "version": "0.3.34.106.0",
+     "architecture": "SkylakeX",
+     "threading_layer": "pthreads",
+     "num_threads": 1
+    }
+   ],
+   "openblas_coretype": null
+  },
+  "occupation_sha256": "f2e72384d4fa865a6247c32684f128c09f74357d18e120a386742feef27c01a8",
+  "images_sha256": "305a0a7428e67bef0ff267087d01f885628c2d12e851f8e6254b69d3ae6ee4e8",
   "inputs": {
    "wannier90.win": {
     "bytes": 288,
@@ -73,12 +105,12 @@
     "processes": 1
    }
   ],
-  "wall_seconds": 0.48,
-  "peak_rss_bytes": 99069952,
+  "wall_seconds": 1.08,
+  "peak_rss_bytes": 121962496,
   "peak_worker_rss_bytes": 0
  },
  "citation": "T. Cole, S. Coh and D. Vanderbilt, Python Tight Binding (PythTB), doi:10.5281/zenodo.12721315",
- "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+ "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
  "model": {
   "num_wann": 2,
   "n_R": 7,
@@ -115,8 +147,11 @@
   "fermi_source": "reference_band",
   "ws_correction": {
    "requested": "auto",
-   "mode": "recompute",
-   "selected_by": "band_dat",
+   "mode": "atoms",
+   "functions_on_atoms": 2,
+   "functions_on_own_centres": 0,
+   "largest_centre_offset_A": 0.0,
+   "selected_by": "atoms_known",
    "scores": {
     "off": {
      "in_window_max_meV": 4.406736309192638e-06,
@@ -124,6 +159,11 @@
      "max_meV": 4.406736309192638e-06
     },
     "recompute": {
+     "in_window_max_meV": 4.406736309192638e-06,
+     "in_window_rms_meV": 2.9001703161806396e-06,
+     "max_meV": 4.406736309192638e-06
+    },
+    "atoms": {
      "in_window_max_meV": 4.406736309192638e-06,
      "in_window_rms_meV": 2.9001703161806396e-06,
      "max_meV": 4.406736309192638e-06
@@ -154,13 +194,13 @@
    "dis_win_min": -6.0,
    "dis_win_max": 6.0
   },
-  "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+  "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
   "pythtb_version": "2.0.2",
   "source_wannier_job_id": "job-wannier",
   "reference_band_job_id": "job-band"
  },
  "validation": {
-  "band_dat": {
+  "image_placement": {
    "max_meV": 4.406736309192638e-06,
    "rms_meV": 2.929018173472408e-06,
    "window_eV": [
@@ -169,7 +209,19 @@
    ],
    "in_window_max_meV": 4.406735754081126e-06,
    "in_window_rms_meV": 2.9001703403158833e-06,
+   "in_window_points": 10
+  },
+  "band_dat": {
+   "max_meV": 4.406736309192638e-06,
+   "rms_meV": 2.9290181044504566e-06,
+   "window_eV": [
+    -1.8,
+    0.7
+   ],
+   "in_window_max_meV": 4.406736309192638e-06,
+   "in_window_rms_meV": 2.9001703161806396e-06,
    "in_window_points": 10,
+   "rule": "recompute",
    "available": true,
    "n_k": 19
   },
@@ -200,7 +252,7 @@
    "fermi_level_outside_model": false
   },
   "mesh": 12,
-  "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+  "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
   "fermi_sea_integral_e2_h": -0.7677187843529737,
   "sigma_xy_e2_h": 0.7677187843529737,
   "conventions": {
@@ -208,10 +260,13 @@
    "sigma_xy": "-(e^2/h) (1/2pi) sum_n int f_n Omega_n d^2k, carrier charge -e (-(e^2/h) C in a gap)"
   },
   "omega_cart_max_A2": 0.4763171113538525,
+  "largest_cell_share_e2_h": 0.023998435381443688,
+  "resolving_mesh": 22,
   "path_file": "Out/berry_path.json"
  },
  "warnings": [
-  "quantum metric skipped: it needs an isolated occupied band set (occupation 'bands'), and this run sums over the Fermi sea ('fermi')"
+  "quantum metric skipped: it needs an isolated occupied band set (occupation 'bands'), and this run sums over the Fermi sea ('fermi')",
+  "the Fermi-sea integral -0.768 is under-resolved: one mesh cell carries 0.02 e\u00b2/h (curvature peak 0.476 \u00c5\u00b2); about 22x22 would resolve it"
  ],
  "outputs": [
   {

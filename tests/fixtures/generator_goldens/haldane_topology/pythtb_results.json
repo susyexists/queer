@@ -3,30 +3,48 @@
  "status": "ok",
  "step_type": "PYTHTB_TOPOLOGY",
  "provenance": {
-  "core_sha256": "b3d03bd606ab10b73c1cc1ffb68b5b63bf3fcc4210abd7e751a3479562231963",
+  "core_sha256": "0828d14e1a5809ed72242f74162afa90abc2ad0bc84d246ae3e137c8b50abc50",
   "params_sha256": "ee476cbca996bbbaa3c6502fa299e461582cc64bec89451acffd3c8affadd85d",
-  "python": "3.12.12",
-  "numpy": "2.4.6",
+  "python": "3.13.5",
+  "numpy": "2.5.3",
   "host": "golden",
-  "cpus": 16,
-  "memory_available_bytes": 22288510976,
+  "cpus": 4,
+  "memory_available_bytes": 534543511552,
   "pythtb": "2.0.2",
-  "scipy": "1.18.0",
-  "matplotlib": "3.11.0",
+  "scipy": "1.18.1",
+  "matplotlib": "3.11.2",
   "numeric_environment": {
-   "python": "3.12.12",
-   "numpy": "2.4.6",
-   "scipy": "1.18.0",
+   "python": "3.13.5",
+   "numpy": "2.5.3",
+   "scipy": "1.18.1",
    "machine": "x86_64",
    "simd": [
     "AVX512_ICL",
     "X86_V3",
     "X86_V4"
    ],
-   "blas": null,
+   "blas": [
+    {
+     "internal_api": "openblas",
+     "library": "libscipy_openblas-5f890258.so",
+     "version": "0.3.31.dev",
+     "architecture": "SkylakeX",
+     "threading_layer": "pthreads",
+     "num_threads": 1
+    },
+    {
+     "internal_api": "openblas",
+     "library": "libscipy_openblas64_-f48b354e.so",
+     "version": "0.3.34.106.0",
+     "architecture": "SkylakeX",
+     "threading_layer": "pthreads",
+     "num_threads": 1
+    }
+   ],
    "openblas_coretype": null
   },
-  "occupation_sha256": "b33c33c5561074ce1d0d0fc9f0c7520b8788b3e949e2331f3acc9383ac204df0",
+  "occupation_sha256": "f2e72384d4fa865a6247c32684f128c09f74357d18e120a386742feef27c01a8",
+  "images_sha256": "305a0a7428e67bef0ff267087d01f885628c2d12e851f8e6254b69d3ae6ee4e8",
   "inputs": {
    "wannier90.win": {
     "bytes": 288,
@@ -95,12 +113,12 @@
     "processes": 1
    }
   ],
-  "wall_seconds": 0.49,
-  "peak_rss_bytes": 114188288,
+  "wall_seconds": 1.0,
+  "peak_rss_bytes": 119390208,
   "peak_worker_rss_bytes": 0
  },
  "citation": "T. Cole, S. Coh and D. Vanderbilt, Python Tight Binding (PythTB), doi:10.5281/zenodo.12721315",
- "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+ "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
  "model": {
   "num_wann": 2,
   "n_R": 7,
@@ -137,8 +155,11 @@
   "fermi_source": "reference_band",
   "ws_correction": {
    "requested": "auto",
-   "mode": "recompute",
-   "selected_by": "band_dat",
+   "mode": "atoms",
+   "functions_on_atoms": 2,
+   "functions_on_own_centres": 0,
+   "largest_centre_offset_A": 0.0,
+   "selected_by": "atoms_known",
    "scores": {
     "off": {
      "in_window_max_meV": 4.406736309192638e-06,
@@ -146,6 +167,11 @@
      "max_meV": 4.406736309192638e-06
     },
     "recompute": {
+     "in_window_max_meV": 4.406736309192638e-06,
+     "in_window_rms_meV": 2.9001703031420476e-06,
+     "max_meV": 4.406736309192638e-06
+    },
+    "atoms": {
      "in_window_max_meV": 4.406736309192638e-06,
      "in_window_rms_meV": 2.9001703031420476e-06,
      "max_meV": 4.406736309192638e-06
@@ -176,13 +202,13 @@
    "dis_win_min": -6.0,
    "dis_win_max": 6.0
   },
-  "approximation": "Tight-binding (diagonal position) approximation: the Wannier centres are the orbital positions and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
+  "approximation": "Tight-binding (diagonal position) approximation: every orbital sits at one point (its atom, or its Wannier centre) and the off-diagonal position matrix elements are dropped. Band energies and integer invariants are unaffected; Berry-curvature, quantum-metric and Hall magnitudes are approximate.",
   "pythtb_version": "2.0.2",
   "source_wannier_job_id": "job-wannier",
   "reference_band_job_id": "job-band"
  },
  "validation": {
-  "band_dat": {
+  "image_placement": {
    "max_meV": 4.406736087148033e-06,
    "rms_meV": 2.9290181350412e-06,
    "window_eV": [
@@ -191,7 +217,19 @@
    ],
    "in_window_max_meV": 4.406736087148033e-06,
    "in_window_rms_meV": 2.900170376293132e-06,
+   "in_window_points": 10
+  },
+  "band_dat": {
+   "max_meV": 4.406736309192638e-06,
+   "rms_meV": 2.929018094134304e-06,
+   "window_eV": [
+    -1.0,
+    1.5
+   ],
+   "in_window_max_meV": 4.406736309192638e-06,
+   "in_window_rms_meV": 2.9001703031420476e-06,
    "in_window_points": 10,
+   "rule": "recompute",
    "available": true,
    "n_k": 19
   },
@@ -241,7 +279,7 @@
     "loop_axis": 0,
     "transverse_axis": 1,
     "chern": -1,
-    "chern_raw": -1.0,
+    "chern_raw": -0.9999999999999999,
     "max_phase_step": 0.723440969035662,
     "converged": true,
     "transverse_points": 15,

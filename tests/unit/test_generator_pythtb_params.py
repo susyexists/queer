@@ -5,6 +5,7 @@ from types import MappingProxyType
 import pytest
 
 from queer.compat.generator.pythtb_params import (
+    ALL_STEPS,
     API_PARAM_KEYS,
     CONTEXT_PARAM_KEYS,
     COUNTERPARTS,
@@ -222,6 +223,44 @@ def test_planes_and_paths_keep_the_shapes_the_steps_read():
     }
     message = bad_params({"step_type": "PYTHTB_TOPOLOGY", "planes": [{"fixed_axis": 3}], "kpath": [1]})
     assert "planes = " in message and "kpath = " in message
+
+
+def test_every_step_can_place_the_images_by_the_atoms():
+    assert DEFAULT_PARAMS["ws_correction"] == "auto"
+    for step in ALL_STEPS:
+        assert translate_pythtb({"step_type": step, "ws_correction": " Atoms "})["ws_correction"] == "atoms"
+    message = bad_params({"step_type": "QUEER_LZ_HALL", "ws_correction": "sites"})
+    assert "ws_correction = 'sites': expected one of auto, recompute, atoms, off, file" in message
+
+
+def test_the_landau_zener_readout_switch_and_presets():
+    step = {"step_type": "QUEER_LZ_HALL"}
+    assert DEFAULT_PARAMS["hall_metric_dipole"] is False
+    assert "hall_metric_dipole" in QUEER_PARAM_KEYS["QUEER_LZ_HALL"]
+    assert "hall_metric_dipole" in step_keys("QUEER_LZ_HALL")
+    assert translate_pythtb(step)["hall_metric_dipole"] is False
+    # A null keeps the default.
+    assert translate_pythtb({**step, "hall_metric_dipole": None})["hall_metric_dipole"] is False
+    for given, expected in (
+        (True, True),
+        ("true", True),
+        (1, True),
+        (False, False),
+        ("off", False),
+        (0, False),
+    ):
+        assert translate_pythtb({**step, "hall_metric_dipole": given})["hall_metric_dipole"] is expected, (
+            given
+        )
+    for preset in ("paper", "paper_figures", "physical", "physical_eq8"):
+        assert translate_pythtb({**step, "hall_preset": preset})["hall_preset"] == preset
+    assert translate_pythtb({**step, "hall_preset": " Physical_EQ8 "})["hall_preset"] == "physical_eq8"
+    message = bad_params({**step, "hall_preset": "fig4d", "hall_metric_dipole": "perhaps"})
+    assert "hall_preset = 'fig4d': expected one of paper, paper_figures, physical, physical_eq8" in message
+    assert "hall_metric_dipole = 'perhaps': expected true or false" in message
+    # The switch is this step's alone.
+    foreign = bad_params({"step_type": "QUEER_BERRY", "hall_metric_dipole": True})
+    assert "unknown parameters for QUEER_BERRY: hall_metric_dipole" in foreign
 
 
 def test_a_parameter_file_must_be_an_object():

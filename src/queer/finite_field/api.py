@@ -19,7 +19,10 @@ from .geometry.provider import ModelGeometry
 from .harmonics import harmonics as project_harmonics
 from .lz.crossings import Crossing, LineCrossings, find_crossings
 from .transport.hall import HallCalculator
-from .transport.lines import LineSolution, Segment
+from .transport.lines import INDUCED_BANDS, LineSolution, Segment
+
+# A readout below this share of its uncancelled size is projected to the accuracy of that share.
+_CANCELLED = 1e-3
 
 
 def _model_view(model, plane, band_pair, occupied_bands, layer_projector):
@@ -198,6 +201,8 @@ class PreparedHallResponse:
             def restore(index, offset):
                 line = load_line(index, offset) if load_line is not None else None
                 if line is not None:
+                    # cache entries are immutable: a line without the tables this run reads must not enter
+                    self.calculator._require_tables(line)
                     cache.put(index, offset, line)
                     return line
                 line = cache.get(index, offset)
@@ -228,7 +233,9 @@ class PreparedHallResponse:
             )
         return self
 
-    def J(self, fields):
+    def J(self, fields, *, readout="berry", band=None):
+        """Sheet current at signed fields; readout and band as in HallCalculator.J."""
+        self.calculator._readout(readout, band)
         self.prepare()
         from threadpoolctl import threadpool_limits
 
@@ -242,10 +249,16 @@ class PreparedHallResponse:
                 previous = numba.get_num_threads()
                 numba.set_num_threads(self.execution.native_threads)
                 try:
-                    return self.calculator.J(fields, chunk=chunk)
+                    return self.calculator.J(fields, chunk=chunk, readout=readout, band=band)
                 finally:
                     numba.set_num_threads(previous)
-            return self.calculator.J(fields, chunk=chunk)
+            return self.calculator.J(fields, chunk=chunk, readout=readout, band=band)
+
+    def _readout_metadata(self, readout, band):
+        """Metadata of a non-default readout request; a default call records what it always did."""
+        if readout == "berry" and band is None:
+            return {}
+        return {"readout": readout, "band": self.options.conventions.berry if band is None else band}
 
     def describe(self):
         return json_safe(
@@ -263,18 +276,20 @@ class PreparedHallResponse:
             }
         )
 
-    def hall(self, fields):
+    def hall(self, fields, *, readout="berry", band=None):
         fields = _fields(fields)
+        self.calculator._readout(readout, band)
         self.prepare()
-        current = self.J(fields)
+        current = self.J(fields, readout=readout, band=band)
         return ObservableResult(
             {"fields": fields, "current": current},
             {"fields": ("field",), "current": ("field",)},
             {"fields": "V/m", "current": "A/m"},
-            self.describe(),
+            {**self.describe(), **self._readout_metadata(readout, band)},
         )
 
-    def harmonics(self, amplitudes, n_max=None):
+    def harmonics(self, amplitudes, n_max=None, *, readout="berry", band=None):
+        self.calculator._readout(readout, band)
         amplitudes = _fields(amplitudes, "amplitudes")
         if np.any(amplitudes < 0):
             raise ValueError("drive amplitudes must be nonnegative")
@@ -285,14 +300,23 @@ class PreparedHallResponse:
         if isinstance(n_max, bool) or int(n_max) != n_max or n_max < 0:
             raise ValueError("n_max must be a nonnegative integer")
         self.prepare()
+        current, floor = self.calculator.J, None
+        if readout != "berry" or band is not None:
+            from functools import partial
+
+            current = partial(self.calculator.J, readout=readout, band=band)
+            # a readout that a symmetry cancels is converged against the size of its parts: its own
+            # value is their rounding, which no number of nodes resolves
+            floor = _CANCELLED * self.calculator.uncancelled(amplitudes, readout=readout, band=band)
         result = project_harmonics(
-            self.calculator.J,
+            current,
             amplitudes,
             n_max=int(n_max),
             n_theta=cfg.n_theta,
             adaptive=cfg.adaptive,
             tol=cfg.tol,
             n_cap=cfg.n_cap,
+            floor=floor,
         )
         arrays = {
             "amplitudes": amplitudes,
@@ -325,6 +349,7 @@ class PreparedHallResponse:
             "converged": result.converged,
             "fourier": json_safe(result.info),
             "fourier_definition": "c=(a-i*b)/2; a0=2*c0",
+            **self._readout_metadata(readout, band),
         }
         return ObservableResult(arrays, dims, units, meta)
 
@@ -912,6 +937,8 @@ def encode_line(line):
         for index, segment in enumerate(segments):
             for key in ("r", "w", "omega_c", "omega_v"):
                 arrays[f"segment_{direction}_{index}_{key}"] = getattr(segment, key)
+            for band, values in segment.extra.items():
+                arrays[f"segment_{direction}_{index}_extra_{band}"] = values
     metadata = {
         "offset": line.t,
         "flags": sorted(line.flags),
@@ -923,7 +950,17 @@ def encode_line(line):
         "phase_refinement": line.phase_refinement,
         "schema": "queer.finite_field.line.v1",
     }
+    if line.md:
+        # written only for lines that hold the induced-curvature tables, so other archives keep their form
+        metadata["md"] = dict(line.md)
     return arrays, json_safe(metadata)
+
+
+def _decode_segment(arrays, prefix, start, end):
+    r, w, omega_c, omega_v = (arrays[prefix + key] for key in ("r", "w", "omega_c", "omega_v"))
+    names = {band: f"{prefix}extra_{band}" for band in INDUCED_BANDS}
+    extra = {band: arrays[name] for band, name in names.items() if name in arrays}
+    return Segment(start, end, r, w, omega_c, omega_v, extra)
 
 
 def decode_line(arrays, metadata):
@@ -952,16 +989,13 @@ def decode_line(arrays, metadata):
     for direction, bounds in metadata["segment_bounds"].items():
         d = int(direction)
         segments[d] = [
-            Segment(
-                start, end, *(arrays[f"segment_{d}_{i}_{key}"] for key in ("r", "w", "omega_c", "omega_v"))
-            )
-            for i, (start, end) in enumerate(bounds)
+            _decode_segment(arrays, f"segment_{d}_{i}_", start, end) for i, (start, end) in enumerate(bounds)
         ]
     packed = {}
     for name in ("tables", "F_inf", "M1"):
         packed[name] = {
             (band, d): arrays[f"{name}_{band}_{d}"]
-            for band in ("c", "v")
+            for band in ("c", "v", *INDUCED_BANDS)
             for d in (1, -1)
             if f"{name}_{band}_{d}" in arrays
         }
@@ -981,4 +1015,5 @@ def decode_line(arrays, metadata):
         arrays.get("g_cross"),
         arrays.get("twist"),
         metadata.get("phase_refinement", {}),
+        {key: float(value) for key, value in metadata.get("md", {}).items()},
     )

@@ -66,7 +66,7 @@ MODEL_KEYS = {
     "win_scalars",
     "ws_correction",
 }
-VALIDATION_KEYS = {"band_dat", "fermi_in_frozen_window", "hermiticity_error", "localization"}
+VALIDATION_KEYS = {"band_dat", "fermi_in_frozen_window", "hermiticity_error", "localization", "symmetry"}
 BAND_DAT_KEYS = {
     "available",
     "in_window_max_meV",
@@ -201,7 +201,11 @@ def test_layer_model_block_reproduces_the_driver_tables(generator_core, tmp_path
     atoms = np.array([[1 / 3, 1 / 3, 0.0], [2 / 3, 2 / 3, 0.0]]) @ job.lattice
     structure = {"species": ["B", "N"], "cart": atoms.tolist()}
     context = build(
-        tmp_path, structure=structure, source_wannier_job_id="job-w", reference_band_job_id="job-b"
+        tmp_path,
+        structure=structure,
+        source_wannier_job_id="job-w",
+        reference_band_job_id="job-b",
+        ws_correction="recompute",
     )
     block = context.results["model"]
     assert set(block) == MODEL_KEYS
@@ -271,7 +275,7 @@ def test_spinors_fall_back_to_the_step_context(tmp_path):
 
 @pytest.mark.parametrize("truth", ["recompute", "off"])
 @pytest.mark.parametrize(("make", "path"), [(layer_job, LAYER_PATH), (bulk_job, BULK_PATH)])
-def test_automatic_correction_scores_and_choice_are_the_drivers(generator_core, tmp_path, truth, make, path):
+def test_without_atoms_the_scores_and_the_choice_are_the_drivers(generator_core, tmp_path, truth, make, path):
     core = generator_core
     job = make()
     job.write(tmp_path)
@@ -294,7 +298,7 @@ def test_automatic_correction_scores_and_choice_are_the_drivers(generator_core, 
         assert report["hermiticity_error"] == pytest.approx(
             core.hermiticity_error(*candidates[best]), abs=1e-15
         )
-    assert context.record.warnings == []
+    assert context.record.warning_codes() == ["ws_no_atoms"]
 
 
 def test_a_tie_goes_to_the_recomputed_correction(generator_core, tmp_path, monkeypatch):
@@ -330,7 +334,7 @@ def test_without_band_files_the_hint_and_the_win_decide(tmp_path, hint, use_ws_d
         "selected_by": selected_by,
     }
     assert ("hermiticity_error" in report) == (mode == "recompute")
-    expected = ["ws_assumed_wannier90_default"] if mode == "recompute" else []
+    expected = ["ws_no_atoms"] + (["ws_assumed_wannier90_default"] if mode == "recompute" else [])
     assert context.record.warning_codes() == expected
     assert context.results["model"]["n_R_after_ws"] == (19 if mode == "recompute" else 7)
 
@@ -452,7 +456,7 @@ def test_validation_reports_the_drivers_band_deviation(generator_core, tmp_path)
     expected = core.band_deviation(
         core.eigvals_from_table(*folded, kpoints) - FERMI, reference, core.comparison_window(win, FERMI)
     )
-    context = build(tmp_path, validation_warn_meV=1.0)
+    context = build(tmp_path, validation_warn_meV=1.0, ws_correction="recompute")
     context.validate()
     validation = context.results["validation"]
     assert set(validation) == VALIDATION_KEYS
@@ -469,7 +473,7 @@ def test_validation_reports_the_drivers_band_deviation(generator_core, tmp_path)
     assert f"{band_dat['in_window_max_meV']:.1f} meV" in context.record.warning_messages()[0]
     assert context.record.parallel[-1]["stage"] == "validation"
 
-    failing = build(tmp_path, validation_fail_meV=2.0)
+    failing = build(tmp_path, validation_fail_meV=2.0, ws_correction="recompute")
     with pytest.raises(RunnerError) as caught:
         failing.validate()
     assert caught.value.code == ERR_VALIDATION and "(limit 2 meV)" in str(caught.value)
@@ -484,6 +488,7 @@ def test_missing_band_files_and_a_fermi_level_outside_the_frozen_window_warn(tmp
     assert validation["band_dat"] == {"available": False}
     assert validation["fermi_in_frozen_window"] is False
     assert context.record.warning_codes() == [
+        "ws_no_atoms",
         "ws_assumed_wannier90_default",
         "band_dat_missing",
         "fermi_outside_frozen_window",
@@ -702,7 +707,7 @@ def test_the_model_stage_writes_the_generator_schema(generator_core, tmp_path):
         "wannier90_centres.xyz",
     ]
     assert [plan["stage"] for plan in document["provenance"]["parallel"]] == ["validation"]
-    assert document["warnings"] == [] and document["warning_codes"] == []
+    assert document["warning_codes"] == ["ws_no_atoms"]
 
     with (tmp_path / "wannier90.win").open("a") as stream:
         stream.write("translate_home_cell = true\n")

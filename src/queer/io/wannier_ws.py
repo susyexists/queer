@@ -16,6 +16,10 @@ if TYPE_CHECKING:
 
 WSKey = tuple[int, int, int, int, int]
 
+# Images of a hop between two sites tie within this distance (Å): above the rounding of a
+# relaxed structure's coordinates, far below the extent of a Wannier function.
+SITE_TIE_TOLERANCE_A = 1e-2
+
 
 def _row_keys(rows) -> tuple[np.ndarray, np.ndarray, list[int]] | None:
     """One int64 per row of integers, in the rows' lexicographic order, with the lower bounds and
@@ -510,6 +514,43 @@ def recompute_wsvec(
         translations.astype(np.int64, copy=True), nbnd, candidates, offsets, image_ids, pair_chunk
     )
     return WignerSeitzData(shifts, use_ws_distance=True, ndegen_applied=False)
+
+
+def site_positions(centres, sites, lattice) -> tuple[np.ndarray, np.ndarray]:
+    """One position per Wannier function for the image search: the atom it sits on.
+
+    ``centres`` and ``sites`` (the atoms) are Cartesian Å. A function takes the
+    nearest periodic image of its nearest atom when every other atom image is more
+    than twice as far; any other function, such as a bond-centred one, keeps its own
+    centre. Returns the positions and each function's atom, -1 for its own centre.
+
+    The Wannier run fixes a hop only up to a supercell vector, so equally near images
+    have to share it. Its Fourier sum keeps a symmetry, and does not depend on how the
+    orbital axes of an atom are drawn, only if the functions of one atom share their
+    hops alike. The centre of a single function cannot decide that: it is one diagonal
+    element of the atom's position matrix, p_x and p_y are displaced in different
+    directions even where the crystal is symmetric, and other axes move both.
+    """
+    cell = validated_lattice(lattice)
+    taus = np.asarray(centres, float)
+    atoms = np.asarray(sites, float)
+    for name, points in (("centres", taus), ("sites", atoms)):
+        if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
+            raise ValueError(f"{name} must be a finite (N,3) Cartesian Angstrom array")
+    positions, index = taus.copy(), np.full(len(taus), -1)
+    if not len(atoms):
+        return positions, index
+    inverse = np.linalg.inv(cell)
+    neighbours = np.stack(np.meshgrid(*[(-1, 0, 1)] * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+    for orbital, tau in enumerate(taus):
+        home = np.round((tau - atoms) @ inverse)
+        images = atoms[:, None, :] + (home[:, None, :] + neighbours[None, :, :]) @ cell
+        distances = np.linalg.norm(images - tau, axis=-1).reshape(-1)
+        nearest, second = np.argpartition(distances, 1)[:2]
+        if 2 * distances[nearest] < distances[second]:
+            positions[orbital] = images.reshape(-1, 3)[nearest]
+            index[orbital] = nearest // len(neighbours)
+    return positions, index
 
 
 def _integer_translations(translations):

@@ -1,0 +1,1 @@
+{"description":"Vertex keys x * unit + y of the final quadtree, x and y in units of 1/unit from -1/2","count":8114,"base":16,"unit":16777216,"sha256":"47a0cb717e96f4996b4d70e7ace59eee455919097fd3a8761a8c6636875c3932","keys":null,"recorded_by":"scripts/validation/generate_generator_goldens.py"}

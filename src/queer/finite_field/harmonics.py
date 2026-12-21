@@ -154,6 +154,7 @@ def harmonics(
     tol: float = 1e-8,
     n_cap: int = 16384,
     odd_only: bool = False,
+    floor: ArrayLike | None = None,
 ) -> HarmonicResult:
     """Harmonics a_N, b_N, c_N (N = 0..n_max) of J(E0 sin theta) by the exact quarter-wave reduction.
 
@@ -166,6 +167,8 @@ def harmonics(
     own amplitudes and an absolute floor of 1e-14 times the global scale (rows whose response is
     numerically zero do not block convergence). `converged` is True only when that check passes; with
     adaptive=False it is False (no check is made).
+    floor: optional magnitude per amplitude (or one for all) below which a row is converged against the
+    floor and not against itself: the size of a J whose parts cancel, where only their rounding is left.
     """
     E0 = np.atleast_1d(np.asarray(E0, dtype=float))
     if E0.ndim != 1 or E0.size == 0 or not np.isfinite(E0).all():
@@ -178,6 +181,10 @@ def harmonics(
     n = int(n_theta)
     if n_max < 0 or n < 1:
         raise ValueError("need n_max >= 0 and n_theta >= 1")
+    if floor is not None:
+        floor = np.broadcast_to(np.asarray(floor, dtype=float), E0.shape)
+        if not np.isfinite(floor).all() or np.any(floor < 0):
+            raise ValueError("floor must be finite and nonnegative")
     N = np.arange(n_max + 1)
     odd_N, even_N = N[1::2], N[0::2]
     calls, evals = 0, 0
@@ -208,7 +215,8 @@ def harmonics(
 
     def row_scales(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         b1 = np.abs(b[:, 1]) if n_max >= 1 else np.zeros(a.shape[0])
-        return np.maximum(np.maximum(b1, 0.5 * np.abs(a[:, 0])), 1e-14 * scale_of(a, b))
+        scales = np.maximum(np.maximum(b1, 0.5 * np.abs(a[:, 0])), 1e-14 * scale_of(a, b))
+        return scales if floor is None else np.maximum(scales, floor)
 
     a, b = project(n)
     n_history, err_history = [n], []

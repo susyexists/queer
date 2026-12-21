@@ -289,6 +289,11 @@ class NativePlaneModel:
 
         if hasattr(self.source_model, "_fourier_values") and not self.supports_generalized:
             return self._wannier_geometry(kx, ky, angle, **kwargs)
+        if kwargs.get("polarizability", False):
+            raise CapabilityError(
+                "The polarizability kernel is available for orthogonal Wannier models only; "
+                "this model's geometry comes from the general covariant engine"
+            )
         points, shape = self._points(kx, ky)
         axes = self.plane.axes(angle)
         v, c = self._pair
@@ -371,6 +376,7 @@ class NativePlaneModel:
         degenerate = np.zeros(count, bool)
         gap = np.empty(count)
         all_energies = np.empty((count, n)) if kwargs.get("keep_eps", False) else None
+        polarizability = np.empty((count, 2, 3)) if kwargs.get("polarizability", False) else None
         self_mask = np.zeros((2, n), bool)
         self_mask[0, v] = self_mask[1, c] = True
         moments = [tuple(axis) for axis in axes]
@@ -427,6 +433,18 @@ class NativePlaneModel:
             metrics[1][sl], metrics[2][sl] = totals[:, 0], totals[:, 1]
             velocity[sl] = np.stack([covariant[0][:, 1, v], covariant[1][:, 1, v]], axis=-1)
             degenerate[sl] = np.any((np.abs(delta) <= self.degeneracy_tol) & ~self_mask, axis=(1, 2))
+            if polarizability is not None:
+                # the metric terms over one more power of the signed gap, on the same separated partners
+                inverse_delta = np.zeros_like(delta)
+                np.divide(1.0, delta, out=inverse_delta, where=separated)
+                polarizability[sl] = np.stack(
+                    [
+                        (gss * inverse_delta).sum(-1),
+                        (gst * inverse_delta).sum(-1),
+                        (gtt * inverse_delta).sum(-1),
+                    ],
+                    axis=-1,
+                )
         result = BandGeometry(
             *values,
             *metrics,
@@ -434,10 +452,16 @@ class NativePlaneModel:
             degenerate,
             all_energies,
             {"gap": gap, "native_covariant": True},
-        ).reshape(shape)
+        )
+        if polarizability is not None:
+            result.pol_v, result.pol_c = polarizability[:, 0], polarizability[:, 1]
+        result = result.reshape(shape)
         if np.any(result.deg_flag):
             for name in ("omega_v", "omega_c", "g_cv", "g_v_total", "g_c_total", "v_cv"):
                 getattr(result, name)[result.deg_flag] = np.nan
+            if polarizability is not None:
+                for name in ("pol_v", "pol_c"):
+                    getattr(result, name)[result.deg_flag] = np.nan
         return result
 
     def position_connection(self, kx, ky):

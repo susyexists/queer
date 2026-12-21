@@ -34,7 +34,8 @@ is specific to a material:
   hold a point together with its periodic image (2 sqrt 2 W below the shortest
   reciprocal vector), and the active regions may not pass a quarter of the
   zone: a drive asked for beyond that is no local avoided crossing,
-  ``lz_hall_not_local``.
+  ``lz_hall_not_local``. A drive asked for at which no k-point reaches 1e-6 gives
+  a zero response with no valleys and the warning ``lz_no_tunnelling``.
 - **The response** of each valley is prepared on its own plane
   (:class:`~queer.finite_field.api.PreparedHallResponse`, ``hall_preset``,
   ``relaxation_T1_ps`` / ``relaxation_T2_ps``, ``quadrature_du``); lines run on
@@ -42,28 +43,41 @@ is specific to a material:
   requeued job resumes. J_H on +-``hall_field_points`` fields up to the drive
   range and the sine and cosine harmonics up to ``hall_harmonics_max`` are summed
   over the valleys (both are linear in J_H).
+- **The readouts** of that one preparation are stored per band in
+  ``Out/lz_hall_readouts.json``: Eqs. 10-11 with Omega_c, with Omega_v and with
+  their difference (the electron and the hole it leaves). The arrays of
+  ``Out/lz_hall.json`` stay the preset's own band. ``hall_metric_dipole`` adds the
+  field-induced curvature of the same tunnelled population: its total (the
+  polarizability of each band against every other band of the model), the
+  quantum-metric-dipole term (the band's metric over the gap to its pair partner)
+  and their difference, the additional interband contribution. It is first order
+  in (pi/2) E / E_c, about doubles the line preparation, and is defined
+  on the populations of Eqs. 7, 8, 10 and 11 only (not ``hall_preset`` physical).
 
 ``lz_origin_frac`` and ``lz_window_invA`` (API only) fix one valley by hand, to
 reproduce a published layout. The step writes ``Out/lz_hall.json`` (the valleys,
 their lines' crossings, the current and the harmonics, and Omega_c, Omega_v and
 g^cv along each valley's field line through its origin), ``Out/lz_scan.json``
-(the E_c map) and their figures.
+(the E_c map), their figures and ``Out/lz_hall_readouts.json``.
 """
 
 from __future__ import annotations
 
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 
+from ...capabilities import CapabilityError
 from ...execution import ExecutionOptions, execution_session
 from ...finite_field import NativePlaneModel
 from ...finite_field.api import PreparedHallResponse
 from ...finite_field.native import FieldPlane
-from ...finite_field.units import critical_field, kappa
+from ...finite_field.transport.hall import READOUT_BANDS
+from ...finite_field.units import critical_field, eE, hall_prefactor, kappa
 from .occupation import refine_minimum
 from .plots import new_figure, save_figure
 from .pythtb_params import DEFAULT_PARAMS
@@ -72,6 +86,9 @@ from .results import (
     ERR_NUMERICAL,
     ERR_TIME_BUDGET,
     OUT_DIR,
+    WARN_LZ_CANCELS,
+    WARN_LZ_INDUCED,
+    WARN_LZ_NO_TUNNELLING,
     WARN_LZ_WINDOW,
     WARN_PLOT_SKIPPED,
     RunnerError,
@@ -79,7 +96,24 @@ from .results import (
 )
 from .wannier_steps import WannierStepContext
 
-PRESETS = {"paper": "paper", "paper_figures": "paper_figures", "physical": "physical"}
+PRESETS = {
+    "paper": "paper",
+    "paper_figures": "paper_figures",
+    "physical": "physical",
+    "physical_eq8": "physical_eq8",
+}
+# Presets whose populations depend on the phases and the branch-point exponent: the
+# metric-dipole readout is defined on the populations of Eqs. 7, 8, 10 and 11 only.
+NO_METRIC_DIPOLE = ("physical",)
+READOUTS_FILE = "lz_hall_readouts.json"
+READOUTS_SCHEMA = "queer.lz_hall.readouts.v1"
+READOUT_ARRAYS = ("current_A_per_m", "current_minus_field_A_per_m", "a_A_per_m", "b_A_per_m")
+# The metric-dipole readouts by the name they are stored under.
+DIPOLE_READOUTS = (("total", "metric_dipole"), ("qmd", "metric_dipole_qmd"), ("aic", "metric_dipole_aic"))
+# The metric-dipole readout dresses the bands to first order in (pi/2) E / E_c.
+VALIDITY_LIMIT = 1.0
+# Less than this share left of the lines' contributions is reported as a cancellation.
+CANCELLED_SHARE = 0.05
 # A valley's window is this many times its active extent, plus grid steps.
 WINDOW_FACTOR = 1.5
 WINDOW_STEPS = 3
@@ -102,6 +136,7 @@ TAIL_WEIGHT = 1e-2
 CACHE_DIR = ".lz_hall_cache"
 LINE_SAMPLES = 401
 NOT_LOCAL = "lz_hall_not_local"
+NOTHING_TUNNELS = "no k-point tunnels within the drive range"
 
 
 # ------------------------------------------------------------------ geometry
@@ -232,6 +267,14 @@ def run_lz_hall(context: WannierStepContext) -> None:
     preset = str(params.driver_value("hall_preset", DEFAULT_PARAMS["hall_preset"])).lower()
     if preset not in PRESETS:
         raise RunnerError(ERR_BAD_PARAMS, f"hall_preset must be one of {sorted(PRESETS)}")
+    metric_dipole = bool(params.get("hall_metric_dipole", False))
+    if metric_dipole and preset in NO_METRIC_DIPOLE:
+        allowed = sorted(name for name in PRESETS if name not in NO_METRIC_DIPOLE)
+        raise RunnerError(
+            ERR_BAD_PARAMS,
+            f"hall_metric_dipole is not available with hall_preset {preset}: the readout is defined on "
+            f"the populations of Eqs. 7, 8, 10 and 11 (use one of {allowed})",
+        )
     lattice = np.asarray(context.lattice, dtype=float)
     reciprocal = 2.0 * np.pi * np.linalg.inv(lattice).T
     direction, transverse, normal = field_axes(
@@ -249,7 +292,14 @@ def run_lz_hall(context: WannierStepContext) -> None:
 
     cut = min(float(named_preset(PRESETS[preset]).quadrature.p_cut), math.log(1.0 / ACTIVE_WEIGHT))
     field_max, field_source, valleys = choose_valleys(context, scan, reciprocal, cut)
-    if params.get("lz_origin_frac") is None:
+    if not valleys:
+        record.warn(
+            WARN_LZ_NO_TUNNELLING,
+            f"no k-point tunnels at {field_max:.4g} V/m: the smallest critical field of the zone, "
+            f"{scan['Ec_min_V_m']:.4g} V/m, leaves a probability of at most {math.exp(-cut):.0e}. "
+            "The stored current and harmonics are zero.",
+        )
+    elif params.get("lz_origin_frac") is None:
         t1 = float(params.driver_value("relaxation_T1_ps", 2.0)) * 1e-12
         cap = window_cap(reciprocal, context.periodic)
 
@@ -306,19 +356,39 @@ def run_lz_hall(context: WannierStepContext) -> None:
     total_minus = np.zeros(len(fields))
     b_total = a_total = None
     valley_records = []
+    readouts = converged = sizes = None
+    statistics = []
     budget = float(params.driver_value("time_budget_s", 0) or 0)
     for index, valley in enumerate(valleys):
+        began = time.time()
         response, lines_record = _prepare_valley(
             context, valley, direction, transverse, pair, degeneracy, options, started, budget, index
         )
+        context.log(
+            f"Landau-Zener lines, valley {index + 1}: {len(lines_record)} lines ready in "
+            f"{time.time() - began:.1f} s"
+        )
+        began = time.time()
         current = np.asarray(response.hall(np.concatenate([fields, -fields]))["current"], dtype=float)
         harmonic = response.harmonics(fields, n_max)
+        context.log(
+            f"Landau-Zener readout berry, band {options['conventions'].berry} (top level), "
+            f"valley {index + 1}: {time.time() - began:.1f} s"
+        )
         b, a = np.asarray(harmonic["b"], dtype=float), np.asarray(harmonic["a"], dtype=float)
         orders = np.asarray(harmonic["orders"], dtype=int)
         total_plus += current[: len(fields)]
         total_minus += current[len(fields) :]
         b_total = b if b_total is None else b_total + b
         a_total = a if a_total is None else a_total + a
+        own = (_readout_arrays(current, a, b, len(fields)), bool(harmonic.metadata.get("converged", True)))
+        found, reached = valley_readouts(context, response, fields, n_max, own, metric_dipole, index)
+        readouts = _merged(readouts, found, np.add)
+        converged = _merged(converged, reached, np.logical_and)
+        sizes = _merged(sizes, uncancelled_sizes(response, fields, metric_dipole), np.add)
+        if metric_dipole:
+            statistics.append(induced_statistics(response))
+        # After the last evaluation: a field scan may add response flags.
         diagnostics = response.calculator.diagnostics()
         valley_records.append(
             {
@@ -333,7 +403,7 @@ def run_lz_hall(context: WannierStepContext) -> None:
                 "n_lines": len(response.lines),
                 "t_max_invA": [float(x) for x in np.ravel(response.layout.t_max)],
                 "harmonics_converged": bool(harmonic.metadata.get("converged", True)),
-                "flags": sorted(str(flag) for flag in diagnostics.get("flags", []) or []),
+                "flags": valley_flags(diagnostics),
                 "lines": lines_record,
                 "along_field": along_field(
                     native_for(context, valley, direction, transverse, pair, degeneracy),
@@ -343,6 +413,10 @@ def run_lz_hall(context: WannierStepContext) -> None:
                 "b_A_per_m": b.tolist(),
             }
         )
+    if not valleys:
+        orders = np.arange(n_max + 1)
+        readouts, converged, sizes = zero_readouts(len(fields), len(orders), metric_dipole)
+        a_total, b_total = (readouts["berry"]["c"][key] for key in ("a_A_per_m", "b_A_per_m"))
     block.update(
         n_valleys=len(valley_records),
         n_lines=int(sum(v["n_lines"] for v in valley_records)),
@@ -351,6 +425,7 @@ def run_lz_hall(context: WannierStepContext) -> None:
         b3_at_max_A_per_m=_at_order(b_total, orders, 3),
         seconds=time.time() - started,
     )
+    conventions = conventions_record(options["conventions"], degeneracy, metric_dipole)
     data = {
         "valleys": valley_records,
         "fields_V_m": fields,
@@ -359,16 +434,41 @@ def run_lz_hall(context: WannierStepContext) -> None:
         "orders": orders,
         "b_A_per_m": b_total,
         "a_A_per_m": a_total,
-        "conventions": {
-            "current": "sheet Hall current along the transverse axis (A/m), Eqs. 10-11",
-            "harmonics": "J(E0 sin theta) = sum_N a_N cos(N theta) + b_N sin(N theta)",
-            "Ec": "Eq. 8, pi eps_g / (4 |e| sqrt(g^cv_ss)) at the avoided crossing (V/m)",
-        },
+        "conventions": conventions,
     }
+    stored = {
+        "schema": READOUTS_SCHEMA,
+        "fields_V_m": fields,
+        "orders": orders,
+        "top_level": {"readout": "berry", "band": options["conventions"].berry},
+        "conventions": conventions,
+        "readouts": readouts,
+        "harmonics_converged": converged,
+        "surviving_share": surviving_shares(readouts, sizes),
+    }
+    block.update(readouts_file=f"{OUT_DIR}/{READOUTS_FILE}", metric_dipole=metric_dipole)
+    if metric_dipole:
+        summary = {
+            "validity": 0.5 * math.pi * field_max / scan["Ec_min_V_m"],
+            **induced_summary(statistics, field_max),
+        }
+        stored["metric_dipole"] = {
+            "fd_step_invA": float(options["dk_induced"]),
+            **summary,
+            "definitions": INDUCED_DEFINITIONS,
+        }
+        shares = stored["surviving_share"]["metric_dipole"]["total"]
+        block.update({f"metric_dipole_{name}": value for name, value in summary.items()})
+        block.update(metric_dipole_surviving_share=shares)
+        if valleys:
+            warn_metric_dipole(record, summary, shares, field_max, scan["Ec_min_V_m"])
     write_json_atomic(context.workspace / OUT_DIR / "lz_hall.json", data)
     record.add_output(f"{OUT_DIR}/lz_hall.json", "Landau-Zener Hall response (data)", "data")
     plot_response(context, fields, total_plus, b_total)
-    plot_lines(context, valley_records)
+    if valleys:
+        plot_lines(context, valley_records)
+    write_json_atomic(context.workspace / OUT_DIR / READOUTS_FILE, stored)
+    record.add_output(f"{OUT_DIR}/{READOUTS_FILE}", "Landau-Zener Hall readouts per band (data)", "data")
     context.log(
         f"Landau-Zener Hall: {len(valley_records)} valley(s), {block['n_lines']} lines, "
         f"E_c min {scan['Ec_min_V_m']:.4g} V/m, field max {field_max:.4g} V/m"
@@ -378,6 +478,322 @@ def run_lz_hall(context: WannierStepContext) -> None:
 def _at_order(b, orders, order: int) -> float | None:
     hit = np.flatnonzero(orders == order)
     return float(b[-1, hit[0]]) if len(hit) else None
+
+
+# ------------------------------------------------------------------ readouts
+
+INDUCED_DEFINITIONS: Mapping[str, str] = MappingProxyType(
+    {
+        "current": (
+            "J = -charge_sign * 2 * eE * J_HHH[W_X]: Eqs. 10-11 with the kernel W of band X in place of "
+            "its Berry curvature, with the same populations, drift direction and prefactor; "
+            "eE = e E in eV/Angstrom, signed"
+        ),
+        "kernel": (
+            "W = d_s K_ts - d_t K_ss (Angstrom^3/eV) by central differences of step fd_step_invA, "
+            "s along the field and t along the transverse axis"
+        ),
+        "total": (
+            "K = the band's polarizability, G_ab = sum over the other bands m of the model of "
+            "Re(A_a^{nm} A_b^{mn}) / (eps_n - eps_m)"
+        ),
+        "qmd": (
+            "K = the band's quantum metric over its gap to the pair partner, g_ab / (eps_n - eps_partner): "
+            "the quantum-metric-dipole term"
+        ),
+        "aic": "total - qmd: the additional interband contribution, from the bands other than the partner",
+        "bands": "c: the first empty band; v: the last filled band; c_minus_v: c minus v",
+        "fd_step_invA": "step of the central differences (1/Angstrom)",
+        "fd_change": (
+            "largest |W(step) - W(2 step)| of the total kernel over the largest |W(step)|, bands c and v, "
+            "on every eighth node of every line of the run"
+        ),
+        "other_band_share": (
+            "share of the plane integral of |W| (K of qmd) on nodes where a band other than the pair "
+            "partner is the nearest in energy to the carrier band: there the split into qmd and aic "
+            "differs from one taken with the nearest band (the total does not depend on the split)"
+        ),
+        "validity": (
+            "(pi/2) * field_max / Ec_min, twice the first-order amplitude the field admixes across the "
+            "pair gap where E_c is smallest: the readout is first order in this number and quantitative "
+            "only where it and other_band_validity are well below 1"
+        ),
+        "other_band_validity": (
+            "the same number for the bands other than the partner, per carrier band, as an upper bound: "
+            "2 eE sqrt(g_ss - g^cv_ss) / (distance to the nearest of them) at field_max, averaged over "
+            "the plane with the weight |W| of total. Beyond 1 a splitting to another band, not the pair "
+            "gap, limits total and aic"
+        ),
+    }
+)
+
+
+def conventions_record(conventions, degeneracy: int, metric_dipole: bool) -> dict[str, Any]:
+    """The signs and normalizations of the stored arrays, as both data files state them."""
+    critical = "Eq. 8, pi eps_g / (4 |e| sqrt(g^cv_ss)) at the avoided crossing (V/m)"
+    if conventions.ec_method == "ddp":
+        critical = (
+            "Ec_V_m of a line is the Dykhne-Davis-Pechukas exponent of its crossing's branch point (V/m); "
+            f"Ec_min_V_m and the scan are {critical}"
+        )
+    kubo = hall_prefactor("e2_2pi_h") / (hall_prefactor(conventions.prefactor) * conventions.figure_scale)
+    readouts = {
+        "berry": (
+            "J_HHH[Omega_X], Eqs. 10-11 with the Berry curvature of band X: J(E) = G E Int dt Sum_j rho_j "
+            "Int ds exp(-|s - s_j| / lambda_1) Omega_X(s, t), G = prefactor * figure_scale * spin_degeneracy"
+        ),
+        "bands": (
+            "c: the first empty band; v: the last filled band; c_minus_v: Omega_c - Omega_v, the electron "
+            "and the hole it leaves, stored as c minus v"
+        ),
+        "surviving_share": (
+            "largest |J| over the fields against its largest value if every field line added with one sign: "
+            "near 0 the lines cancel, as where a symmetry forbids the readout, and J is their remainder"
+        ),
+    }
+    if metric_dipole:
+        readouts.update(
+            metric_dipole_total=(
+                "-charge_sign * 2 * eE * J_HHH[W_X], W = d_s K_ts - d_t K_ss with K the band's "
+                "polarizability against every other band of the model; eE = e E in eV/Angstrom, signed"
+            ),
+            metric_dipole_qmd="the same with K the band's quantum metric over its gap to the pair partner",
+            metric_dipole_aic="total minus qmd, the additional interband contribution",
+        )
+    return {
+        "current": "sheet Hall current along the transverse axis (A/m), Eqs. 10-11",
+        "harmonics": "J(E0 sin theta) = sum_N a_N cos(N theta) + b_N sin(N theta)",
+        "Ec": critical,
+        "charge_sign": int(conventions.charge_sign),
+        "prefactor": str(conventions.prefactor),
+        "figure_scale": float(conventions.figure_scale),
+        "spin_degeneracy": int(degeneracy),
+        "kubo_factor": kubo,
+        "berry_band": str(conventions.berry),
+        "metric": str(conventions.metric),
+        "ec_method": str(conventions.ec_method),
+        "drift": "k moves along charge_sign * sign(E) times the field axis (plane.field_direction_cart)",
+        "transverse_axis": (
+            "t = normal x field (plane.transverse_cart), the normal being the cross product of the two "
+            "periodic reciprocal vectors, normalized; the current is the one along t"
+        ),
+        "berry_curvature": (
+            "Omega = d_s A_t - d_t A_s = -2 Im <d_s u|d_t u>, s along the field and t along the "
+            "transverse axis"
+        ),
+        "dc": (
+            "a_0 is twice the DC current: J(E0 sin theta) = a_0 / 2 + sum_{N >= 1} (a_N cos(N theta) + "
+            "b_N sin(N theta)), and column 0 of a_A_per_m is a_0"
+        ),
+        "electron_relation": (
+            "J[charge_sign -1](E) = -J[charge_sign +1](-E) for the same band and the same prefactor * "
+            "figure_scale * spin_degeneracy, for every readout: the odd harmonics agree, the even harmonics "
+            "and the DC current change sign. In the Kubo normalization, prefactor e2_2pi_h at figure_scale "
+            "1, the electron's current is kubo_factor * J(E) at charge_sign -1 and -kubo_factor * J(-E) at +1"
+        ),
+        "readouts": readouts,
+    }
+
+
+def valley_flags(diagnostics: Mapping[str, Any]) -> list[str]:
+    """The flags of a valley's lines, layout and field scans, from its calculator's diagnostics."""
+    names: set[str] = set()
+    for key in ("line_flags", "layout_flags", "response_flags"):
+        names.update(str(flag) for flag in diagnostics.get(key) or ())
+    return sorted(names)
+
+
+def crossing_fields(crossings, metric: str, key: str) -> list[float]:
+    """E_c of a line's crossings (V/m) under the calculator's key: the branch-point
+    exponent for ``ddp``, else Eq. 8 with ``metric``."""
+    return [float(value) for value in crossings.Ec(metric, "ddp" if key == "ddp" else "eq8")]
+
+
+def _readout_arrays(current, a, b, count: int) -> dict[str, np.ndarray]:
+    return {
+        "current_A_per_m": current[:count],
+        "current_minus_field_A_per_m": current[count:],
+        "a_A_per_m": a,
+        "b_A_per_m": b,
+    }
+
+
+def zero_readouts(amplitudes: int, orders: int, metric_dipole: bool):
+    """The stored readouts of a drive at which nothing tunnels, their convergence and their sizes."""
+    rows = (amplitudes, orders)
+
+    def arrays() -> dict[str, np.ndarray]:
+        return _readout_arrays(np.zeros(2 * amplitudes), np.zeros(rows), np.zeros(rows), amplitudes)
+
+    def each_band(make) -> dict[str, Any]:
+        return {band: make() for band in READOUT_BANDS}
+
+    def size() -> np.ndarray:
+        return np.zeros(2 * amplitudes)
+
+    settled = {"c": True, "v": True}
+    readouts: dict[str, Any] = {"berry": each_band(arrays)}
+    converged: dict[str, Any] = {"berry": settled}
+    sizes: dict[str, Any] = {"berry": each_band(size)}
+    if metric_dipole:
+        readouts["metric_dipole"] = {name: each_band(arrays) for name, _ in DIPOLE_READOUTS}
+        converged["metric_dipole"] = {name: settled for name, _ in DIPOLE_READOUTS[:2]}
+        sizes["metric_dipole"] = {name: each_band(size) for name, _ in DIPOLE_READOUTS}
+    return readouts, converged, sizes
+
+
+def _difference(first, second) -> dict[str, np.ndarray]:
+    return {key: first[key] - second[key] for key in READOUT_ARRAYS}
+
+
+def _merged(total, part, combine):
+    """A valley's nested readout values folded into the run's. Out of place: the
+    preset's own band shares its arrays with the top-level ones."""
+    if isinstance(part, dict):
+        return {
+            key: _merged(None if total is None else total[key], value, combine) for key, value in part.items()
+        }
+    return np.array(part) if total is None else combine(total, part)
+
+
+def _readout_pass(context, response, fields, n_max, readout: str, band: str, index: int):
+    """One readout of a prepared valley, as the top-level arrays are formed: J at
+    +-``fields`` and the harmonics at ``fields``; and whether the harmonics converged."""
+    began = time.time()
+    current = np.asarray(
+        response.hall(np.concatenate([fields, -fields]), readout=readout, band=band)["current"], dtype=float
+    )
+    harmonic = response.harmonics(fields, n_max, readout=readout, band=band)
+    arrays = _readout_arrays(
+        current, np.asarray(harmonic["a"], dtype=float), np.asarray(harmonic["b"], dtype=float), len(fields)
+    )
+    context.log(
+        f"Landau-Zener readout {readout}, band {band}, valley {index + 1}: {time.time() - began:.1f} s"
+    )
+    return arrays, bool(harmonic.metadata.get("converged", True))
+
+
+def valley_readouts(context, response, fields, n_max, own, metric_dipole, index):
+    """Every stored readout of one prepared valley, and the convergence of its harmonics.
+
+    ``own`` is the (arrays, converged) of the preset's own band, already evaluated
+    for the top-level arrays; the other band of c and v is evaluated, and
+    c_minus_v is their difference. With ``metric_dipole`` the total and the
+    quantum-metric-dipole term are evaluated for c and v, and c_minus_v and the
+    additional interband contribution are differences of the stored arrays.
+    """
+    band_of_preset = response.options.conventions.berry
+    berry, reached = {}, {}
+    for band in ("c", "v"):
+        if band == band_of_preset:
+            berry[band], reached[band] = own
+        else:
+            berry[band], reached[band] = _readout_pass(context, response, fields, n_max, "berry", band, index)
+    berry["c_minus_v"] = _difference(berry["c"], berry["v"])
+    found: dict[str, Any] = {"berry": berry}
+    converged: dict[str, Any] = {"berry": reached}
+    if metric_dipole:
+        parts: dict[str, Any] = {}
+        converged["metric_dipole"] = {}
+        for name, readout in DIPOLE_READOUTS[:2]:
+            parts[name], converged["metric_dipole"][name] = {}, {}
+            for band in ("c", "v"):
+                parts[name][band], converged["metric_dipole"][name][band] = _readout_pass(
+                    context, response, fields, n_max, readout, band, index
+                )
+            parts[name]["c_minus_v"] = _difference(parts[name]["c"], parts[name]["v"])
+        parts["aic"] = {band: _difference(parts["total"][band], parts["qmd"][band]) for band in READOUT_BANDS}
+        found["metric_dipole"] = parts
+    return found, converged
+
+
+def uncancelled_sizes(response, fields, metric_dipole: bool) -> dict[str, Any]:
+    """|J| at +-``fields`` of every stored readout if the valley's lines added with one sign."""
+    both = np.concatenate([fields, -fields])
+
+    def bands(readout: str) -> dict[str, np.ndarray]:
+        return {
+            band: response.calculator.uncancelled(both, readout=readout, band=band) for band in READOUT_BANDS
+        }
+
+    sizes: dict[str, Any] = {"berry": bands("berry")}
+    if metric_dipole:
+        sizes["metric_dipole"] = {name: bands(readout) for name, readout in DIPOLE_READOUTS}
+    return sizes
+
+
+def surviving_shares(readouts, sizes) -> Any:
+    """Each stored readout's largest |J| over the fields against its largest uncancelled
+    size; 0 where nothing contributes."""
+    if READOUT_ARRAYS[0] in readouts:
+        largest = float(np.max(sizes))
+        left = max(float(np.max(np.abs(readouts[name]))) for name in READOUT_ARRAYS[:2])
+        return left / largest if largest > 0 else 0.0
+    return {key: surviving_shares(value, sizes[key]) for key, value in readouts.items()}
+
+
+_LINE_SUMS = ("wsum_", "wsum_other_", "wtotal_", "wdressed_")
+
+
+def induced_statistics(response) -> dict[str, float]:
+    """A valley's part of the run's metric-dipole numbers, from its lines' statistics.
+
+    The step check keeps the largest difference and the largest kernel apart: on a
+    line where the kernel vanishes by symmetry their ratio is rounding over rounding.
+    The kernel weights are summed with the lines' transverse weights, as plane integrals.
+    """
+    sums = dict.fromkeys(("fd_diff", "fd_scale", *(key + band for key in _LINE_SUMS for band in "cv")), 0.0)
+    weights = np.asarray(response.layout.t_weights, dtype=float)
+    for line, weight in zip(response.lines, weights):
+        for name in sums:
+            value = float(line.md.get(name, 0.0))
+            sums[name] = (
+                max(sums[name], value) if name.startswith("fd_") else sums[name] + float(weight) * value
+            )
+    return sums
+
+
+def induced_summary(statistics: Sequence[Mapping[str, float]], field_max: float) -> dict[str, Any]:
+    """The run's other-band validity, step check and other-band shares, over the valleys'
+    ``induced_statistics``."""
+
+    def ratio(part: str, whole: str) -> float:
+        total = sum(valley[whole] for valley in statistics)
+        return sum(valley[part] for valley in statistics) / total if total > 0 else 0.0
+
+    scale = max((valley["fd_scale"] for valley in statistics), default=0.0)
+    change = max((valley["fd_diff"] for valley in statistics), default=0.0)
+    return {
+        "other_band_validity": {
+            band: float(eE(field_max)) * ratio("wdressed_" + band, "wtotal_" + band) for band in ("c", "v")
+        },
+        "fd_change": change / scale if scale > 0 else 0.0,
+        "other_band_share": {band: ratio("wsum_other_" + band, "wsum_" + band) for band in ("c", "v")},
+    }
+
+
+def warn_metric_dipole(record, summary, shares, field_max: float, critical: float) -> None:
+    """The two ways a converged metric-dipole readout is not a quantitative response."""
+    pair, others = summary["validity"], summary["other_band_validity"]
+    if max(pair, *others.values()) > VALIDITY_LIMIT:
+        record.warn(
+            WARN_LZ_INDUCED,
+            "the metric-dipole readout dresses the bands to first order in the field, and this run uses "
+            f"it beyond its small parameter at the strongest drive, {field_max:.4g} V/m: (pi/2) E / E_c is "
+            f"{pair:.3g} across the pair gap (smallest E_c {critical:.4g} V/m), and the same number for the "
+            f"other bands is {others['c']:.3g} (band c) and {others['v']:.3g} (band v). This is a limit of "
+            "the method, not of the run's convergence: the readout is quantitative only at the drives where "
+            "these numbers are well below 1",
+        )
+    left = max(shares.values())
+    if left < CANCELLED_SHARE:
+        record.warn(
+            WARN_LZ_CANCELS,
+            f"the metric-dipole contributions of the field lines cancel: at most {100 * left:.2g}% of their "
+            "size is left in the stored readouts. A symmetry that forbids the readout along this field "
+            "direction does this, and the remainder then measures how far the model is from that symmetry, "
+            "not a response: compare another field direction before reading it as one",
+        )
 
 
 def _native(context, plane, pair, degeneracy):
@@ -409,8 +825,16 @@ def _options(params, preset: str, field_max: float) -> dict[str, Any]:
         "relaxation.T2": math.inf if t2 == 0 else t2 * 1e-12,
         "quadrature.du": float(params.driver_value("quadrature_du", DEFAULT_PARAMS["quadrature_du"])),
     }
+    if params.get("hall_metric_dipole", False):
+        # Only when asked for: a run without it keeps the options it always had.
+        overrides["conventions.metric_dipole"] = True
     resolved = resolve_options(overrides)
-    return {"overrides": overrides, "p_cut": float(resolved.quadrature.p_cut)}
+    return {
+        "overrides": overrides,
+        "p_cut": float(resolved.quadrature.p_cut),
+        "conventions": resolved.conventions,
+        "dk_induced": float(resolved.quadrature.dk_induced),
+    }
 
 
 # ------------------------------------------------------------------ valleys
@@ -505,7 +929,7 @@ def valleys_at(scan, reciprocal, threshold: float, cap: float) -> tuple[list[dic
         if minimum["Ec_V_m"] < threshold:
             active[minimum["grid_index"]] = True
     if not active.any():
-        return [], "no k-point tunnels within the drive range, so the response vanishes"
+        return [], NOTHING_TUNNELS
     share = float(active.mean())
     if share > LOCAL_SHARE:
         return [], f"{100 * share:.0f}% of the zone tunnels within the drive range"
@@ -666,7 +1090,8 @@ def choose_valleys(context, scan, reciprocal, cut: float) -> tuple[float, str, l
     """The drive range and its valleys.
 
     A range asked for (``hall_field_max_V_m``) must give separate local valleys,
-    else the step refuses with ``lz_hall_not_local``. Otherwise the range is
+    else the step refuses with ``lz_hall_not_local``; one in which no k-point
+    tunnels has no valleys, and its response is zero. Otherwise the range is
     twice the smallest E_c, or the largest range below it at which the valleys
     stay separate and local (bisection over the scan: a wide-gap model tunnels
     across the zone long before its smallest E_c). ``lz_origin_frac`` and
@@ -691,7 +1116,7 @@ def choose_valleys(context, scan, reciprocal, cut: float) -> tuple[float, str, l
         return field, "hall_field_max_V_m" if requested else "twice_min_Ec", [valley]
     if requested:
         valleys, problem = valleys_at(scan, reciprocal, cut * float(requested), cap)
-        if problem:
+        if problem and problem != NOTHING_TUNNELS:
             raise RunnerError(
                 ERR_BAD_PARAMS,
                 f"{NOT_LOCAL}: at {float(requested):.4g} V/m {problem}; the Landau-Zener response needs "
@@ -744,12 +1169,30 @@ def _prepare_valley(
     native = native_for(context, valley, direction, transverse, pair, degeneracy)
     overrides = dict(options["overrides"], **{"crossings.window": float(valley["window_invA"])})
     execution = context.parallel(f"Landau-Zener lines, valley {index + 1}", 24, 10**6)
-    response = PreparedHallResponse(
-        native,
-        overrides,
-        execution=ExecutionOptions(workers=execution.workers, memory_mb=execution.memory_mb),
-        cache_dir=str(context.workspace / CACHE_DIR),
-    )
+
+    def unsupported(error):
+        # A model or setting the response has no formulation for is a refused request,
+        # not a numerical failure.
+        hint = (
+            " (hall_metric_dipole is on: without it the step stores the Berry readouts alone)"
+            if overrides.get("conventions.metric_dipole", False)
+            else ""
+        )
+        return RunnerError(
+            ERR_BAD_PARAMS,
+            f"the Landau-Zener response of valley {index + 1} is not available for this model with "
+            f"these settings: {error}{hint}",
+        )
+
+    try:
+        response = PreparedHallResponse(
+            native,
+            overrides,
+            execution=ExecutionOptions(workers=execution.workers, memory_mb=execution.memory_mb),
+            cache_dir=str(context.workspace / CACHE_DIR),
+        )
+    except CapabilityError as error:
+        raise unsupported(error) from error
 
     def checkpoint(line_index, offset, line):
         if budget and time.time() - started > budget:
@@ -764,11 +1207,14 @@ def _prepare_valley(
             f"budget ({budget:.0f} s); the lines solved so far are kept in {CACHE_DIR}, and a rerun "
             "resumes from them",
         ) from None
+    except CapabilityError as error:
+        raise unsupported(error) from error
     except ValueError as error:
         raise RunnerError(
             ERR_NUMERICAL, f"the Landau-Zener lines of valley {index + 1} failed: {error}"
         ) from error
     key = response.calculator._ec_key
+    metric = response.options.conventions.metric
     lines = []
     for line in response.lines:
         crossings = line.crossings.crossings
@@ -777,7 +1223,7 @@ def _prepare_valley(
                 "t_invA": float(line.t),
                 "s_invA": [float(c.s) for c in crossings],
                 "gap_eV": [float(c.eps_g) for c in crossings],
-                "Ec_V_m": [float(c.Ec[key]) for c in crossings],
+                "Ec_V_m": crossing_fields(line.crossings, metric, key),
                 "g_cv_ss_A2": [float(c.g_ss["cv"]) for c in crossings],
                 "flags": sorted(str(flag) for flag in line.flags | line.crossings.flags),
             }

@@ -21,7 +21,9 @@ reasons, and no quantity is compared:
   ``_band.dat`` deviations to 1e-6 meV;
 - the same effective step parameters when both parameter files are present (the
   step's keys with the driver defaults; ``workers``, ``chunk_size`` and
-  ``time_budget_s`` are ignored and the structure's atom order does not count);
+  ``time_budget_s`` are ignored, the structure's atom order does not count, and
+  ``ws_correction`` is judged by the Wigner-Seitz mode it led to: ``auto`` meant
+  wannier90's own images before it meant the atoms);
 - the same Fermi energy and the same derived decisions: Wigner-Seitz mode,
   metal or insulator, occupied band count, isolation, occupation mode,
   applicability, the planes and their transverse sampling, and the slab kind,
@@ -120,6 +122,7 @@ from .results import (
     WARN_DOS_OUTSIDE_GRID,
     WARN_FERMI_OUTSIDE_FROZEN,
     WARN_METRIC_SKIPPED,
+    WARN_MODEL_SYMMETRY,
     WARN_PATH_CURVATURE_SKIPPED,
     WARN_PLOT_SKIPPED,
     WARN_POSITION_ANTIHERMITIAN,
@@ -129,7 +132,9 @@ from .results import (
     WARN_QGEOM_PROBE,
     WARN_SMEARED_COARSE,
     WARN_WS_ASSUMED_DEFAULT,
+    WARN_WS_NO_ATOMS,
     WARN_WS_NO_MP_GRID,
+    WARN_WS_PLACEMENT,
     WARN_Z2_FORCED,
     RunnerError,
     to_jsonable,
@@ -214,6 +219,10 @@ EXECUTION_PARAMS = frozenset(
         "display_labels",
     }
 )
+# Settings that choose the images of the long hops. Their meaning changed between
+# producers, so the runs are compared by the mode each used (``ws_mode``).
+IMAGE_PARAMS = frozenset({"ws_correction", "ws_hint"})
+UNCOMPARED_LEAVES = frozenset({"model.ws_correction.requested"})
 # Model keys that name the producer or are recorded by one producer only.
 PRODUCER_MODEL_KEYS = frozenset(
     {"approximation", "pythtb_version", "queer_version", "hermiticity_weyl_bound"}
@@ -244,6 +253,8 @@ WARNING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         (WARN_PLOT_SKIPPED, r"plot skipped: |\.png skipped: |^no plots: |^plotting failed: "),
         (WARN_WS_NO_MP_GRID, r"^The \.win has neither mp_grid nor a kpoints block"),
         (WARN_WS_ASSUMED_DEFAULT, r"^No wannier90_band\.dat to check the Wigner-Seitz correction"),
+        (WARN_WS_NO_ATOMS, r" lists no atoms and the step has no structure: the images of the hops follow"),
+        (WARN_WS_PLACEMENT, r"^With the images of the hops placed by the atoms, bands inside the frozen"),
         (WARN_BAND_DAT_DEVIATION, r"^(PythTB|Model) bands differ from wannier90_band\.dat"),
         (WARN_BAND_DAT_MISSING, r"^wannier90_band\.dat was not staged"),
         (WARN_FERMI_OUTSIDE_FROZEN, r"^E_F lies outside the frozen window"),
@@ -264,6 +275,8 @@ WARNING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     )
 )
 ENVIRONMENT_WARNINGS = frozenset({WARN_PLOT_SKIPPED})
+# Checks one producer makes and the other may not; what they say about the images is in ``ws_mode``.
+OWN_CHECK_WARNINGS = frozenset({WARN_MODEL_SYMMETRY, WARN_WS_NO_ATOMS})
 
 
 @dataclass(frozen=True)
@@ -657,7 +670,7 @@ class _Comparison:
         self.eigenvalue_tol = EIGENVALUE_FLOOR_EV
         # Warnings each producer raises about its own checks, and data files only QUEER writes:
         # neither enters the warning and output comparisons.
-        self.producer_warning_codes: frozenset[str] = frozenset()
+        self.producer_warning_codes = OWN_CHECK_WARNINGS
         self.queer_only_outputs: frozenset[str] = frozenset()
 
     # ----------------------------------------------------------- records
@@ -812,11 +825,11 @@ class _Comparison:
             _leaves(ws_a.get("scores") or {}, "scores"),
             _leaves(ws_b.get("scores") or {}, "scores"),
         )
-        if set(scores_a) != set(scores_b):
+        if scores_a and scores_b and set(scores_a) != set(scores_b):
             mismatches.append("Wigner-Seitz scores cover different modes")
         else:
-            for key, value in scores_a.items():
-                difference = _max_difference(value, scores_b[key])
+            for key in set(scores_a) & set(scores_b):  # a mode asked for by name is not scored
+                difference = _max_difference(scores_a[key], scores_b[key])
                 if difference is None or difference > FINGERPRINT_MEV:
                     mismatches.append(f"Wigner-Seitz {key} differs by {difference} meV")
         band_a = self.reference.block("validation").get("band_dat") or {}
@@ -863,7 +876,7 @@ class _Comparison:
         values_b, problem_b = self.effective_params(candidate)
         differing = []
         for key in step_keys(f"QUEER_{self.family}"):
-            if key in EXECUTION_PARAMS:
+            if key in EXECUTION_PARAMS | IMAGE_PARAMS:
                 continue
             a, b = values_a.get(key), values_b.get(key)
             if key == "structure":
@@ -981,7 +994,7 @@ class _Comparison:
 
     # ------------------------------------------------------- common blocks
     def compare_block(self, name: str, skip: frozenset[str] = frozenset()) -> None:
-        """Float leaves to 1e-6 relative (the worst reported), other leaves exactly."""
+        """Float leaves to 1e-6 relative (the worst reported) or 1e-6 meV, other leaves exactly."""
         reference = {key: value for key, value in self.reference.block(name).items() if key not in skip}
         candidate = {key: value for key, value in self.candidate.block(name).items() if key not in skip}
         if not reference and not candidate:
@@ -990,7 +1003,7 @@ class _Comparison:
         leaves_a, leaves_b = _leaves(reference, name), _leaves(candidate, name)
         worst, worst_path = 0.0, None
         unequal = []
-        for path in sorted(set(leaves_a) & set(leaves_b)):
+        for path in sorted((set(leaves_a) & set(leaves_b)) - UNCOMPARED_LEAVES):
             a, b = leaves_a[path], leaves_b[path]
             if path in ORDER_FREE_LEAVES and isinstance(a, list) and isinstance(b, list):
                 a, b = sorted(map(str, a)), sorted(map(str, b))
@@ -998,6 +1011,8 @@ class _Comparison:
                 relative = _relative_difference(a, b)
                 if relative is None:
                     unequal.append(path)
+                elif path.endswith("_meV") and (_max_difference(a, b) or 0.0) <= FINGERPRINT_MEV:
+                    continue  # rounding of a deviation that vanishes
                 elif relative > worst:
                     worst, worst_path = relative, path
             elif a != b:

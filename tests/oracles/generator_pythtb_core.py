@@ -16,13 +16,11 @@ What PythTB 2.0.2 gives a Wannier90 model, and what this module adds:
   * ``W90(path, "wannier90").model(zero_energy=E_F)`` reads the ``.win`` lattice,
     ``_hr.dat`` and ``_centres.xyz``. The model is spinless (a SOC model is
     num_wann plain orbitals), periodic in all three directions, and puts each
-    orbital at its Wannier centre with a diagonal position operator. Band
-    energies and integer invariants are exact for the model; Berry-type
-    magnitudes are approximate (``APPROXIMATION_NOTE``).
-  * PythTB ignores ``wannier90_wsvec.dat``. wannier90 3.x interpolates with the
-    Wigner-Seitz distance correction on by default, so the raw ``_hr.dat`` does
-    not reproduce ``wannier90_band.dat``. ``ws_unfold`` recomputes the correction
-    (the wsvec file is cluster-only scratch and is not staged by default).
+    orbital at the position that file gives it, with a diagonal position
+    operator. Band energies and integer invariants are exact for the model;
+    Berry-type magnitudes are approximate (``APPROXIMATION_NOTE``).
+  * PythTB takes every hop where ``_hr.dat`` lists it. Equally near supercell
+    images have to share the long ones: ``_pythtb_images`` places them.
   * PythTB has no DOS, gap, Fermi-level occupation, Z2 or fast slab builder; those
     live here, on top of its eigensolver.
 
@@ -48,10 +46,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-# The occupation rules: the package module in the backend, the staged copy on HPC.
+# The occupation and image rules: the package modules in the backend, the staged copies on HPC.
 try:
+    from engines import pythtb_images as images
     from engines import pythtb_occupation as filling
 except ImportError:  # pragma: no cover - the staged driver
+    import _pythtb_images as images  # type: ignore[no-redef]
     import _pythtb_occupation as filling  # type: ignore[no-redef]
 
 # ---------------------------------------------------------------------------
@@ -119,6 +119,7 @@ STEP_EXTRA_INPUTS: Dict[str, Tuple[str, ...]] = {
 }
 QGEOM_MODULE_FILENAME = "_pythtb_qgeom.py"
 OCCUPATION_MODULE_FILENAME = "_pythtb_occupation.py"
+IMAGES_MODULE_FILENAME = "_pythtb_images.py"
 
 # Stable failure codes. The parser turns them into the job's failure_reason.
 ERR_ENV_MISSING = "pythtb_env_missing"
@@ -133,8 +134,9 @@ ERR_POSITION_UNAVAILABLE = "pythtb_position_unavailable"
 ERR_POSITION_MISMATCH = "pythtb_position_mismatch"
 
 APPROXIMATION_NOTE = (
-    "Tight-binding (diagonal position) approximation: the Wannier centres are the "
-    "orbital positions and the off-diagonal position matrix elements are dropped. "
+    "Tight-binding (diagonal position) approximation: every orbital sits at one point "
+    "(its atom, or its Wannier centre) and the off-diagonal position matrix elements "
+    "are dropped. "
     "Band energies and integer invariants are unaffected; Berry-curvature, "
     "quantum-metric and Hall magnitudes are approximate."
 )
@@ -868,120 +870,10 @@ def eigvals_from_table(
     return np.concatenate(out) if out else np.zeros((0, H.shape[1]))
 
 
-def hermiticity_error(R: np.ndarray, H: np.ndarray) -> float:
-    """max |H(-R) - H(R)^dagger| over the table (a partner missing counts fully)."""
-    index = {tuple(int(x) for x in r): i for i, r in enumerate(R)}
-    worst = 0.0
-    for r, i in index.items():
-        j = index.get(tuple(-x for x in r))
-        if j is None:
-            worst = max(worst, float(np.abs(H[i]).max()))
-            continue
-        worst = max(worst, float(np.abs(H[j] - H[i].conj().T).max()))
-    return worst
-
-
-def ws_unfold(
-    R: np.ndarray,
-    H: np.ndarray,
-    centres_cart: np.ndarray,
-    lattice: Sequence[Sequence[float]],
-    mp_grid: Sequence[int],
-    *,
-    search_size: int = 2,
-    tol: float = 1e-5,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Apply wannier90's ``use_ws_distance`` correction to a hopping table.
-
-    wannier90 3.x (ws_distance.F90) moves each hopping (R, i, j) to the
-    supercell images R + T (T a multiple of mp_grid) that put Wannier function j
-    nearest to Wannier function i, splitting it evenly when several images tie
-    within ``tol``. The distances use the centres exactly as ``_centres.xyz``
-    holds them (``translate_home_cell = false``): on wannier90 3.1's silicon
-    example this reproduces its own ``_wsvec.dat`` table entry for entry, while
-    folding the centres into the home cell first is off by 1.7 eV.
-    Returns the unfolded table. ``H`` may carry trailing axes (nR, N, N, ...),
-    e.g. H stacked with the position matrices, which then share each hop's
-    images exactly.
-    """
-    lat = np.asarray(lattice, float)
-    taus = np.asarray(centres_cart, float).reshape(-1, 3)
-    n = np.arange(-int(search_size), int(search_size) + 1)
-    grid = np.stack(np.meshgrid(n, n, n, indexing="ij"), axis=-1).reshape(-1, 3)
-    shifts = grid * np.asarray(mp_grid, dtype=int)[None, :]
-    shifts_cart = shifts @ lat
-    shift_sq = np.einsum("tk,tk->t", shifts_cart, shifts_cart)
-    diff0 = taus[None, :, :] - taus[:, None, :]  # [i, j] = tau_j - tau_i
-    out: Dict[Tuple[int, int, int], np.ndarray] = {}
-    trailing = (None,) * (np.ndim(H) - 3)
-    for r, h in zip(np.asarray(R, int), H):
-        vec = diff0 + (r @ lat)[None, None, :]
-        d2 = (
-            np.einsum("ijk,ijk->ij", vec, vec)[None, :, :]
-            + 2.0 * np.einsum("ijk,tk->tij", vec, shifts_cart)
-            + shift_sq[:, None, None]
-        )
-        dist = np.sqrt(np.maximum(d2, 0.0))
-        nearest = dist.min(axis=0)
-        mask = np.abs(dist - nearest[None]) < tol
-        ndeg = mask.sum(axis=0)
-        weight = np.asarray(h, complex) / ndeg[(Ellipsis,) + trailing]
-        for t in np.nonzero(mask.any(axis=(1, 2)))[0]:
-            key = tuple(int(x) for x in (r + shifts[t]))
-            contrib = np.where(mask[t][(Ellipsis,) + trailing], weight, 0.0)
-            if key in out:
-                out[key] += contrib
-            else:
-                out[key] = contrib.astype(complex)
-    keys = sorted(out)
-    return np.asarray(keys, dtype=int).reshape(-1, 3), np.stack([out[k] for k in keys])
-
-
-def parse_wsvec(text: str) -> Dict[Tuple[int, int, int, int, int], np.ndarray]:
-    """``wannier90_wsvec.dat`` -> {(R1, R2, R3, i, j) (0-based i, j): shifts (ndeg, 3)}."""
-    lines = (text or "").splitlines()
-    out: Dict[Tuple[int, int, int, int, int], np.ndarray] = {}
-    pos = 1 if lines and lines[0].lstrip().startswith("#") else 0
-    while pos < len(lines):
-        head = lines[pos].split()
-        if len(head) < 5:
-            pos += 1
-            continue
-        r1, r2, r3, i, j = (int(x) for x in head[:5])
-        ndeg = int(lines[pos + 1].split()[0])
-        shifts = [[int(x) for x in lines[pos + 2 + d].split()[:3]] for d in range(ndeg)]
-        out[(r1, r2, r3, i - 1, j - 1)] = np.asarray(shifts, dtype=int).reshape(-1, 3)
-        pos += 2 + ndeg
-    return out
-
-
-def ws_unfold_from_wsvec(
-    R: np.ndarray,
-    H: np.ndarray,
-    wsvec: Dict[Tuple[int, int, int, int, int], np.ndarray],
-) -> Tuple[np.ndarray, np.ndarray]:
-    """``ws_unfold`` driven by wannier90's own wsvec file instead of a recompute.
-
-    Like ``ws_unfold``, ``H`` may carry trailing axes (nR, N, N, ...).
-    """
-    out: Dict[Tuple[int, int, int], np.ndarray] = {}
-    n = H.shape[1]
-    tail = tuple(np.shape(H)[3:])
-    for r, h in zip(np.asarray(R, int), H):
-        for i in range(n):
-            for j in range(n):
-                shifts = wsvec.get((int(r[0]), int(r[1]), int(r[2]), i, j))
-                if shifts is None or not len(shifts):
-                    shifts = np.zeros((1, 3), dtype=int)
-                share = h[i, j] / len(shifts)
-                for s in shifts:
-                    key = (int(r[0] + s[0]), int(r[1] + s[1]), int(r[2] + s[2]))
-                    block = out.get(key)
-                    if block is None:
-                        block = out[key] = np.zeros((n, n) + tail, complex)
-                    block[i, j] += share
-    keys = sorted(out)
-    return np.asarray(keys, dtype=int).reshape(-1, 3), np.stack([out[k] for k in keys])
+hermiticity_error = images.hermiticity_error
+parse_wsvec = images.parse_wsvec
+ws_unfold = images.ws_unfold
+ws_unfold_from_wsvec = images.ws_unfold_from_wsvec
 
 
 WIN_WINDOW_KEYS: Tuple[str, ...] = (
@@ -2878,6 +2770,7 @@ class Context:
         # plan each stage ran with.
         self.inputs: Dict[str, Dict[str, Any]] = {}
         self.parallel_plan: List[Dict[str, Any]] = []
+        self.images: Optional[images.HopImages] = None  # set with the model
 
     def _record_input(self, name: str) -> None:
         """Size and sha256 of a staged model file, taken right after reading it.
@@ -2893,6 +2786,32 @@ class Context:
         self.inputs[name] = {"bytes": int(size), "sha256": sha256_file(name)}
 
     # ------------------------------------------------------------ model
+    def _stage_model(self) -> None:
+        """The directory PythTB reads: a plain .win, the centres file that places its
+        orbitals, and links to the rest; and the rule for the images of the hops."""
+        shutil.rmtree(MODEL_DIR, ignore_errors=True)
+        os.makedirs(MODEL_DIR)
+        staged_win = sanitized_win(self.win)
+        with open(os.path.join(MODEL_DIR, WIN_FILENAME), "w") as handle:
+            handle.write(staged_win)
+        self.images = images.HopImages.read(
+            self.win,
+            parse_win(staged_win)["lattice"],
+            CENTRES_FILENAME,
+            WSVEC_FILENAME,
+            self.params,
+        )
+        self.centres = self.images.centres
+        for name in (HR_FILENAME, BAND_KPT_FILENAME, BAND_DAT_FILENAME):
+            if os.path.exists(name):
+                os.symlink(os.path.abspath(name), os.path.join(MODEL_DIR, name))
+        staged_centres = os.path.join(MODEL_DIR, CENTRES_FILENAME)
+        if self.images.by_atoms:
+            with open(staged_centres, "w") as handle:
+                handle.write(self.images.centres_text())
+        else:
+            os.symlink(os.path.abspath(CENTRES_FILENAME), staged_centres)
+
     def build_model(self) -> None:
         import pythtb
         from pythtb import W90
@@ -2926,25 +2845,12 @@ class Context:
             )
         self.fermi = float(self.fermi)
 
-        shutil.rmtree(MODEL_DIR, ignore_errors=True)
-        os.makedirs(MODEL_DIR)
-        with open(os.path.join(MODEL_DIR, WIN_FILENAME), "w") as handle:
-            handle.write(sanitized_win(self.win))
-        for name in (
-            HR_FILENAME,
-            CENTRES_FILENAME,
-            BAND_KPT_FILENAME,
-            BAND_DAT_FILENAME,
-        ):
-            if os.path.exists(name):
-                os.symlink(os.path.abspath(name), os.path.join(MODEL_DIR, name))
-
+        self._stage_model()
         t0 = time.time()
         self.w90 = W90(MODEL_DIR, SEEDNAME)
         self._record_input(HR_FILENAME)
         self._record_input(CENTRES_FILENAME)
         self.lattice = np.asarray(self.w90.lat, float)
-        self.centres = np.asarray(self.w90.xyz_cen, float)
         self.n_orb = int(self.w90.num_wan)
         R_raw, H_raw = table_from_ham_r(self.w90.ham_r)
         # wannier90's own R set and degeneracies, before any correction: a
@@ -3072,109 +2978,33 @@ class Context:
         return comparison_window(self.win, self.fermi)
 
     def _ws_correct(self, R: np.ndarray, H: np.ndarray):
-        mode = str(self.params.get("ws_correction") or "auto").lower()
-        report: Dict[str, Any] = {"requested": mode}
-        if os.path.exists(WSVEC_FILENAME) and mode in ("auto", "file"):
-            with open(WSVEC_FILENAME) as handle:
-                table = ws_unfold_from_wsvec(R, H, parse_wsvec(handle.read()))
-            self._record_input(WSVEC_FILENAME)
-            report.update(mode="wsvec_file")
-            report["hermiticity_error"] = hermiticity_error(*table)
-            return table[0], table[1], report
-        mp_grid = self.win.get("mp_grid")
-        search = int(self.win.get("ws_search_size") or 2)
-        tol = float(self.win.get("ws_distance_tol") or 1e-5)
-        candidates: Dict[str, Callable[[], Tuple[np.ndarray, np.ndarray]]] = {
-            "off": lambda: (R, H)
-        }
-        if mp_grid:
-            candidates["recompute"] = lambda: ws_unfold(
-                R, H, self.centres, self.lattice, mp_grid, search_size=search, tol=tol
-            )
-        elif mode != "off":
-            self.warnings.append(
-                "The .win has neither mp_grid nor a kpoints block: the Wigner-Seitz "
-                "correction cannot be recomputed and is off."
-            )
-        if mode == "off" or len(candidates) == 1:
-            report.update(mode="off")
-            return R, H, report
-        if mode == "recompute":
-            table = candidates["recompute"]()
-            report.update(mode="recompute")
-            report["hermiticity_error"] = hermiticity_error(*table)
-            return table[0], table[1], report
+        """The table with the images of its hops placed, and the report of how."""
 
-        # auto: score every candidate against wannier90's own interpolation.
-        if self.reference is not None:
-            window = self._frozen_window()
-            scores = {}
-            tables = {}
-            for name, build in candidates.items():
-                tables[name] = build()
-                bands = (
-                    eigvals_from_table(*tables[name], self.reference["kpoints"])
-                    - self.fermi
-                )
-                scores[name] = band_deviation(bands, self.reference["energies"], window)
-            best = min(
-                scores,
-                key=lambda n: (scores[n]["in_window_max_meV"] or 0.0, n != "recompute"),
+        def score(*table: np.ndarray) -> Dict[str, Any]:
+            bands = eigvals_from_table(*table, self.reference["kpoints"]) - self.fermi
+            return band_deviation(
+                bands, self.reference["energies"], self._frozen_window()
             )
-            report.update(
-                mode=best,
-                selected_by="band_dat",
-                scores={
-                    n: {
-                        k: s[k]
-                        for k in ("in_window_max_meV", "in_window_rms_meV", "max_meV")
-                    }
-                    for n, s in scores.items()
-                },
-            )
-            table = tables[best]
-        else:
-            hinted = self.params.get("ws_hint")
-            use = hinted is not False and self.win.get("use_ws_distance") is not False
-            name = "recompute" if use else "off"
-            table = candidates[name]()
-            report.update(
-                mode=name,
-                selected_by="ws_hint" if hinted is not None else "wannier90_3_default",
-            )
-            if name != "off":
-                self.warnings.append(
-                    "No wannier90_band.dat to check the Wigner-Seitz correction against; "
-                    "it was recomputed assuming wannier90 3.x defaults."
-                )
-        if report["mode"] != "off":
-            report["hermiticity_error"] = hermiticity_error(*table)
-        return table[0], table[1], report
+
+        R, H, report = self.images.choose(
+            R, H, score if self.reference is not None else None
+        )
+        self.warnings += self.images.warnings
+        if report["mode"] == "wsvec_file":
+            self._record_input(WSVEC_FILENAME)
+        return R, H, report
 
     def ws_apply(
         self, R: np.ndarray, stack: np.ndarray
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """The Wigner-Seitz unfold and the vacuum fold that built ``table_H``,
-        applied to another table on wannier90's R set (trailing axes allowed).
+        """The images and the vacuum fold that built ``table_H``, applied to another
+        table on wannier90's R set (trailing axes allowed).
 
-        The image mapping depends only on (R, i, j), the centres and the
-        lattice, so a table stacked with the position matrices unfolds exactly
-        as the Hamiltonian did.
+        The images depend only on (R, i, j), the positions and the lattice, so a
+        table stacked with the position matrices unfolds exactly as the Hamiltonian did.
         """
-        mode = (getattr(self, "ws_report", None) or {}).get("mode", "off")
-        if mode == "wsvec_file":
-            with open(WSVEC_FILENAME) as handle:
-                R, stack = ws_unfold_from_wsvec(R, stack, parse_wsvec(handle.read()))
-        elif mode == "recompute":
-            R, stack = ws_unfold(
-                R,
-                stack,
-                self.centres,
-                self.lattice,
-                self.win.get("mp_grid"),
-                search_size=int(self.win.get("ws_search_size") or 2),
-                tol=float(self.win.get("ws_distance_tol") or 1e-5),
-            )
+        if self.images is not None:
+            R, stack = self.images.apply(R, stack)
         return fold_axes(R, stack, self.folded_axes)
 
     # ------------------------------------------------------- validation
@@ -3186,6 +3016,12 @@ class Context:
             workers, chunk = self.parallel("validation", 2, len(kpts))
             pythtb_bands = np.concatenate(_pmap(_solve, _chunks(kpts, chunk), workers))
             dev = band_deviation(pythtb_bands, self.reference["energies"], window)
+            # Placed by the atoms, the model leaves wannier90's own bands between the
+            # mesh points; whether the files belong together is wannier90's rule's to say.
+            moved = 0.0
+            if self.images.file_deviation is not None:
+                out["image_placement"], dev = dev, self.images.file_deviation
+                moved = out["image_placement"].get("in_window_max_meV") or 0.0
             out["band_dat"] = dict(dev, available=True, n_k=int(len(pythtb_bands)))
             warn = self.params.get("validation_warn_meV")
             fail = self.params.get("validation_fail_meV")
@@ -3202,6 +3038,13 @@ class Context:
                 self.warnings.append(
                     f"PythTB bands differ from wannier90_band.dat by up to {worst:.1f} meV "
                     "inside the frozen window."
+                )
+            if warn is not None and moved > float(warn):
+                self.warnings.append(
+                    "With the images of the hops placed by the atoms, bands inside the "
+                    f"frozen window move by up to {moved:.1f} meV from wannier90's own "
+                    "interpolation: between its k-points the model is uncertain by about "
+                    "that much, and a denser k-mesh on the WANNIER run narrows it."
                 )
         else:
             out["band_dat"] = {"available": False}
@@ -5539,6 +5382,7 @@ def run(params_path: str = PARAMS_FILENAME) -> int:
         for key, name in (
             ("qgeom_sha256", QGEOM_MODULE_FILENAME),
             ("occupation_sha256", OCCUPATION_MODULE_FILENAME),
+            ("images_sha256", IMAGES_MODULE_FILENAME),
         ):
             if os.path.exists(name):
                 results["provenance"][key] = sha256_file(name)

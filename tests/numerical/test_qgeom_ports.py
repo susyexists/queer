@@ -610,7 +610,7 @@ def test_the_full_position_table_and_its_checks_equal_the_drivers(
     from queer.compat.generator.wannier_steps import WannierStepContext
 
     core, kernel = generator_core, generator_qgeom
-    params = write_case("qgeom_full_insulator", tmp_path)
+    params = write_case("qgeom_full_insulator", tmp_path, ws_correction="off")
     context = WannierStepContext(
         translate_pythtb(json.loads(params.read_text())), tmp_path, log=lambda line: None
     )

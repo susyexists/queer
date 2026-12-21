@@ -5,11 +5,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from queer.capabilities import CapabilityError
 from queer.execution import ExecutionOptions, execution_session
 from queer.finite_field.native import FieldPlane, NativePlaneModel
 from queer.io import wannier as wannier_io
 from queer.io.wannier import WannierData, WignerSeitzData, normalized_operators, read_hr, read_wsvec
 from queer.io.wannier_ws import PackedWignerSeitzShifts, _unique_rows
+from queer.models.evaluation import band_geometry as covariant_geometry
 from queer.models.wannier import WannierModel
 
 
@@ -278,13 +280,40 @@ def test_batched_pair_geometry_matches_general_covariant_engine(engine, full_pos
     fast = NativePlaneModel(model, plane=plane, occupied_bands=2)
     general = NativePlaneModel(GeneralView(), plane=plane, occupied_bands=2)
     s, t = np.array([0.01, 0.02, -0.03]), np.array([0.003, 0.005, -0.007])
+    fields = ("eps_v", "eps_c", "omega_v", "omega_c", "g_cv", "g_v_total", "g_c_total")
     for angle in (0.0, 0.37):
         a = fast.geometry(s, t, angle, engine=engine, keep_eps=True)
         b = general.geometry(s, t, angle, engine=engine)
-        for name in ("eps_v", "eps_c", "omega_v", "omega_c", "g_cv", "g_v_total", "g_c_total"):
+        for name in fields:
             np.testing.assert_allclose(getattr(a, name), getattr(b, name), rtol=1e-11, atol=1e-12)
         np.testing.assert_allclose(a.eps_g, b.eps_g, rtol=1e-14)
         assert a.eps.shape == (3, 4)
+        # The polarizability is an extra of the batched path only. With the interband connections A of
+        # the general engine, g^n_ab = sum_m Re(A^a_nm conj A^b_nm), and the polarizability divides each
+        # term by the signed gap once more: G^n_ab = sum_m Re(A^a_nm conj A^b_nm) / (e_n - e_m).
+        assert a.pol_v is None and a.pol_c is None
+        extended = fast.geometry(s, t, angle, engine=engine, keep_eps=True, polarizability=True)
+        for name in (*fields, "v_cv", "deg_flag", "eps"):
+            np.testing.assert_array_equal(getattr(extended, name), getattr(a, name), err_msg=name)
+        axes = plane.axes(angle)
+        for i, point in enumerate(plane.fractional(model, s, t)):
+            data = covariant_geometry(general.source_model, point, general.degeneracy_tol)
+            energies = data["energies"]
+            links = np.einsum("ba,anm->bnm", axes, data["connections"])
+            for name, band in zip(("pol_v", "pol_c"), fast.band_pair(), strict=True):
+                other = np.arange(len(energies)) != band
+                row = links[:, band, :][:, other]
+                terms = (row[:, None, :] * row[None, :, :].conj()).real / (energies[band] - energies[other])
+                tensor = terms.sum(-1)
+                np.testing.assert_allclose(
+                    getattr(extended, name)[i],
+                    [tensor[0, 0], tensor[0, 1], tensor[1, 1]],
+                    rtol=1e-10,
+                    atol=1e-12,
+                    err_msg=f"{name} at point {i}, angle {angle}",
+                )
+        with pytest.raises(CapabilityError, match="polarizability"):
+            general.geometry(s, t, angle, engine=engine, polarizability=True)
 
 
 @pytest.mark.parametrize("engine", ["direct", "kubo"])

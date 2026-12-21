@@ -8,11 +8,15 @@ mypy skip them, and they are not part of the installed package.
 
 | File | Generator source | SHA-256 |
 |---|---|---|
-| `generator_pythtb_core.py` | `generator-backend/engines/pythtb_core.py` | `5a69b8345538bfa76588648bb97a46ed680f75ac424ac79dc069015bbf1f04ce` |
+| `generator_pythtb_core.py` | `generator-backend/engines/pythtb_core.py` | `0828d14e1a5809ed72242f74162afa90abc2ad0bc84d246ae3e137c8b50abc50` |
+| `generator_pythtb_images.py` | `generator-backend/engines/pythtb_images.py` | `305a0a7428e67bef0ff267087d01f885628c2d12e851f8e6254b69d3ae6ee4e8` |
 | `generator_pythtb_occupation.py` | `generator-backend/engines/pythtb_occupation.py` | `f2e72384d4fa865a6247c32684f128c09f74357d18e120a386742feef27c01a8` |
 | `generator_pythtb_qgeom.py` | `generator-backend/engines/pythtb_qgeom.py` | `4fb51a38691931f2b687d731619a21ae2caa094b1dd4681d1d97073041f23ee3` |
 
-- **Source.** `generator_pythtb_core.py` and `generator_pythtb_occupation.py`: copied
+- **Source.** `generator_pythtb_core.py` and `generator_pythtb_images.py`: copied on
+  2026-12-20 from generator-backend branch `feat/atom-placed-images`, which places the
+  images of the long hops by the atoms and moves those rules into the images module, on
+  top of core `5a69b834…`. `generator_pythtb_occupation.py` and that core: copied
   on 2026-12-02 from generator-backend branch `fix/small-gap-warning-per-step`, whose
   small-gap note names only what the step computes, on top of core `b3d03bd6…` (copied
   on 2026-12-01 from generator-backend branch `fix/geometry-occupation-lz-hall`, which
@@ -44,9 +48,10 @@ mypy skip them, and they are not part of the installed package.
   License, the terms of QUEER's own `LICENSE`, for use as test oracles.
 - **Loading.** `tests/conftest.py` imports each file by path with
   `importlib.util.spec_from_file_location`. At module level they import only the
-  standard library, NumPy and (the core) the occupation copy, which the loader
-  names `_pythtb_occupation` while the core loads. PythTB, SciPy and matplotlib are imported inside the
-  driver functions, which the tests never call, so PythTB need not be installed.
+  standard library, NumPy and (the core) the occupation and images copies, which the
+  loader names `_pythtb_occupation` and `_pythtb_images` while the core loads. PythTB,
+  SciPy and matplotlib are imported inside the driver functions, which the tests never
+  call, so PythTB need not be installed.
 - **Updating.** Replace a file only with a verbatim copy from a recorded Generator
   commit, then update the table and the source line above.
   `tests/unit/test_generator_oracles.py` checks every hash against this table.

@@ -25,6 +25,7 @@ def test_every_vendored_file_matches_its_recorded_sha256():
         == vendored
         == {
             "generator_pythtb_core.py",
+            "generator_pythtb_images.py",
             "generator_pythtb_occupation.py",
             "generator_pythtb_qgeom.py",
         }
