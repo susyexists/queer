@@ -1,6 +1,6 @@
 # Migration notes
 
-## Unreleased: hop images by the atoms, Landau-Zener readouts per band
+## QUEER 1.8.10: hop images by the atoms, Landau-Zener readouts per band
 
 **Every Wannier step gives other numbers between the k-points of its run.** The default
 `ws_correction: auto` now places the supercell images of the long hops by the atoms (the
