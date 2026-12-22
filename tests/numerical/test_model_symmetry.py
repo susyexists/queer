@@ -17,12 +17,15 @@ from symmetric_models import (
     random_table,
     sites,
     symmetric,
+    symmetric_under,
+    whole_group,
 )
 
 from queer.physics.model_symmetry import (
     SpaceOperation,
     average,
     bloch,
+    exact_representation,
     fit_blocks,
     largest_group,
     shift_hops,
@@ -162,3 +165,79 @@ def test_the_largest_group_drops_an_operation_whose_products_are_missing():
     assert len(largest_group(partial)) == 2
     assert largest_group([operations[0]]) == [0]
     assert all(isinstance(op, SpaceOperation) for op in operations)
+
+
+def _nearly(rng, mapping, size):
+    """The blocks turned by a small random unitary each, with a random overall phase."""
+    phase = np.exp(2j * np.pi * rng.uniform())
+    turned = []
+    for block in mapping:
+        noise = rng.normal(size=block.shape) + 1j * rng.normal(size=block.shape)
+        q, r = np.linalg.qr(np.eye(len(block)) + size * noise)
+        turned.append(phase * (q * (np.diag(r) / np.abs(np.diag(r)))) @ block)
+    return turned
+
+
+def test_blocks_that_nearly_compose_become_a_representation():
+    rng = np.random.default_rng(7)
+    group = whole_group()
+    exact = [blocks(g) for g in group]
+    given = [exact[0]] + [_nearly(rng, mapping, 1e-3) for mapping in exact[1:]]
+    repaired, defect, composed = exact_representation(group, given, sites())
+    assert composed and 1e-4 < defect < 1e-2
+    assert exact_representation(group, repaired, sites())[1] < 1e-13
+    for before, after in zip(given, repaired, strict=True):
+        assert max(np.abs(a - b).max() for a, b in zip(before, after, strict=True)) < 1e-2
+    vectors, matrices = random_table(rng, 32)
+    once = average(vectors, matrices, group, repaired, sites())
+    rough = average(vectors, matrices, group, given, sites())
+    for operation in group:
+        assert _gap_between_images(*once, operation, rng) < 1e-10
+    assert max(_gap_between_images(*rough, operation, rng) for operation in group) > 1e-6
+    far = [exact[0]] + [_nearly(rng, mapping, 3.0) for mapping in exact[1:]]
+    assert exact_representation(group, far, sites()) == (far, None, False)
+
+
+def _symmetrize_whole_group(vectors, matrices):
+    return symmetrize(
+        vectors,
+        matrices,
+        positions(),
+        sites(),
+        space_operations(LATTICE, ATOMS, SPECIES),
+        (4, 4, 4),
+        _levels,
+        _judge,
+        50.0,
+    )
+
+
+def test_a_group_of_eight_averages_to_an_exact_symmetry_in_one_round():
+    rng = np.random.default_rng(6)
+    group = whole_group()
+    vectors, matrices = symmetric_under(rng, group)
+    result = _symmetrize_whole_group(vectors, matrices + 1e-3 * hermitian_noise(rng, vectors, 32))
+    assert len(result.operations) == 8
+    assert result.report["rounds"] == 1 and result.report["uncorrected_rounds"] == 0
+    assert result.report["residual"] < 1e-12
+    assert 0 < result.report["representation_defect"] < 1e-1
+    for operation in group:
+        assert _gap_between_images(result.translations, result.hopping, operation, rng) < 1e-10
+
+
+def test_functions_that_leave_the_fit_free_are_averaged_until_their_blocks_compose():
+    """Flat, degenerate functions on the B atoms: any rotation among them fits every operation."""
+    rng = np.random.default_rng(6)
+    group = whole_group()
+    vectors, matrices = random_table(rng, 32)
+    flat = np.arange(16, 32)
+    matrices[:, flat[:, None], :] *= 1e-4
+    matrices[:, :, flat[None, :]] *= 1e-4
+    matrices[np.flatnonzero((vectors == 0).all(axis=1))[0], flat, flat] += 0.3
+    vectors, matrices = average(vectors, matrices, group, [blocks(g) for g in group], sites())
+    result = _symmetrize_whole_group(vectors, matrices + 2e-5 * hermitian_noise(rng, vectors, 32))
+    assert result.report["representation_defect"] is None
+    assert 0 < result.report["uncorrected_rounds"] < result.report["rounds"] <= 8
+    assert result.report["residual"] < 1e-10
+    for operation in result.operations:
+        assert _gap_between_images(result.translations, result.hopping, operation, rng) < 1e-9

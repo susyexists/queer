@@ -88,8 +88,18 @@ MIRROR_Z = (np.diag([1, 1, -1]), np.array([0, 0, 0.0]))
 def symmetric(rng, kept):
     """A random table that keeps ``kept`` exactly."""
     identity = space_operations(LATTICE, ATOMS, SPECIES)[0]
+    return symmetric_under(rng, [identity, kept])
+
+
+def whole_group(time_reversal=True):
+    """The crystal's four operations, each also with time reversal: a group of eight."""
+    unitary = space_operations(LATTICE, ATOMS, SPECIES)
+    return unitary + [op.with_time_reversal() for op in unitary] if time_reversal else unitary
+
+
+def symmetric_under(rng, group):
+    """A random table that keeps every operation of ``group`` exactly."""
     vectors, matrices = random_table(rng, 32)
-    group = [identity, kept]
     return average(vectors, matrices, group, [blocks(g) for g in group], sites())
 
 

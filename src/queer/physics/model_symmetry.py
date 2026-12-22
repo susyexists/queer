@@ -35,6 +35,9 @@ WEAK_BLOCK = 1e-3
 # Averaging stops once every operation maps the table onto itself this closely (relative).
 CONVERGED = 1e-10
 MAX_ROUNDS = 8
+# The fitted blocks are made to compose as their group does to this precision (relative).
+COMPOSED = 1e-13
+REPAIR_STEPS = 12
 
 
 @dataclass(frozen=True, eq=False)
@@ -326,6 +329,105 @@ def largest_group(operations: Sequence[SpaceOperation]) -> list[int]:
         members.remove(worst)
 
 
+def multiplication(operations: Sequence[SpaceOperation]) -> np.ndarray:
+    """``product[g, h]``: the operation h followed by g, U_g U_h. Raises if the set is no group."""
+    index = {op.key: n for n, op in enumerate(operations)}
+    product = np.empty((len(operations), len(operations)), dtype=int)
+    for g, outer in enumerate(operations):
+        for h, inner in enumerate(operations):
+            found = index.get(inner.then(outer).key)
+            if found is None:
+                raise ValueError("the operations do not form a group")
+            product[g, h] = found
+    return product
+
+
+def _composition_defects(
+    operations, blocks, sites, product
+) -> tuple[list[list[list[np.ndarray]]], float] | None:
+    """U_gh U_h^-1 U_g^-1 per atom for every g, h, its phase divided out; and the largest |. - 1|.
+
+    In blocks, at atom x with y = π_g^-1(x) and z = π_h^-1(y): B^gh_z (B^h_z)^(*g)+ (B^g_y)+,
+    the conjugate taken when g reverses time. None when a product is too far from a phase to
+    tell which.
+    """
+    inverse = [np.argsort(op.permutation) for op in operations]
+    size = sum(len(rows) for rows in sites)
+    worst = 0.0
+    defects: list[list[list[np.ndarray]]] = []
+    for g, outer in enumerate(operations):
+        row: list[list[np.ndarray]] = []
+        for h in range(len(operations)):
+            parts = []
+            for x, rows in enumerate(sites):
+                if not len(rows):
+                    parts.append(np.zeros((0, 0), dtype=complex))
+                    continue
+                y = inverse[g][x]
+                z = inverse[h][y]
+                inner = blocks[h][z].conj() if outer.antiunitary else blocks[h][z]
+                parts.append(blocks[product[g, h]][z] @ inner.conj().T @ blocks[g][y].conj().T)
+            trace = sum(np.trace(part) for part in parts)
+            if abs(trace) < 0.5 * size:
+                return None
+            phase = trace / abs(trace)
+            parts = [part / phase for part in parts]
+            error = np.sqrt(sum(np.sum(np.abs(part - np.eye(len(part))) ** 2) for part in parts) / size)
+            worst = max(worst, float(error))
+            row.append(parts)
+        defects.append(row)
+    return defects, worst
+
+
+def exact_representation(
+    operations: Sequence[SpaceOperation], blocks: Sequence[Sequence[np.ndarray]], sites: Sequence[np.ndarray]
+) -> tuple[list[list[np.ndarray]], float | None, bool]:
+    """The blocks nearest to ``blocks`` that compose as ``operations`` (a group) do, up to a phase.
+
+    Fitted one operation at a time, the blocks compose only as closely as the model keeps its
+    symmetry, or hardly at all where nearly degenerate functions leave the fit free; averaging
+    over them is then no projection and creeps towards the symmetry instead of reaching it.
+    Kazhdan's averaging over the group (Israel J. Math. 43, 315 (1982)) makes blocks that nearly
+    compose a representation, converging quadratically; phases are divided out, as only B H B+
+    counts. Returns the blocks, how far the given ones were from composing (None: too far to
+    tell), and whether they now compose; where not, the given blocks come back unchanged.
+    """
+    product = multiplication(operations)
+    given = [list(map(np.asarray, mapping)) for mapping in blocks]
+    measured = _composition_defects(operations, given, sites, product)
+    if measured is None:
+        return given, None, False
+    defects, first = measured
+    current, worst = given, first
+    for _ in range(REPAIR_STEPS):
+        if worst <= COMPOSED:
+            return current, first, True
+        repaired = []
+        for g, operation in enumerate(operations):
+            turns = []
+            for x, rows in enumerate(sites):
+                if not len(rows):
+                    turns.append(np.zeros((0, 0), dtype=complex))
+                    continue
+                mean = sum(defects[g][h][x] for h in range(len(operations))) / len(operations)
+                u, _, vh = np.linalg.svd(mean)
+                turns.append(u @ vh)
+            repaired.append(
+                [
+                    turns[operation.permutation[a]] @ block if len(block) else block
+                    for a, block in enumerate(current[g])
+                ]
+            )
+        measured = _composition_defects(operations, repaired, sites, product)
+        if measured is None:
+            return given, first, False
+        current = repaired
+        defects, worst = measured
+    if worst > COMPOSED:
+        return given, first, False
+    return current, first, True
+
+
 @dataclass
 class Symmetrization:
     """What :func:`symmetrize` kept, judged and changed."""
@@ -345,8 +447,9 @@ def _unfold(stack, points, divisions, positions) -> np.ndarray:
     return stack * local.conj()[:, :, None] * local[:, None, :]
 
 
-def _group_blocks(operations, base, vectors, matrices, at, sites) -> tuple[list[list[np.ndarray]], float]:
-    """Each operation's blocks fitted to the current table, the identity's exact; the worst misfit."""
+def _group_blocks(operations, base, vectors, matrices, at, sites):
+    """Each operation's blocks fitted to the current table, the identity's exact, made a
+    representation where they nearly are one; the worst misfit, then as exact_representation."""
     own = at(base, vectors, matrices)
     blocks: list[list[np.ndarray]] = []
     worst = 0.0
@@ -363,7 +466,8 @@ def _group_blocks(operations, base, vectors, matrices, at, sites) -> tuple[list[
             raise ValueError("an operation of the group stopped mapping the model while it was averaged")
         blocks.append(fit.blocks)
         worst = max(worst, fit.residual)
-    return blocks, worst
+    blocks, defect, exact = exact_representation(operations, blocks, sites)
+    return blocks, worst, defect, exact
 
 
 def symmetrize(
@@ -458,15 +562,21 @@ def symmetrize(
     report["kept_outside_group"] = len(kept) - len(chosen)
     vectors, matrices = np.asarray(translations, dtype=np.int64), np.asarray(hopping, dtype=complex)
     if len(operations) == 1:
-        report.update(rounds=0, residual=0.0, mesh_shift_meV=0.0)
+        report.update(
+            rounds=0, uncorrected_rounds=0, residual=0.0, representation_defect=0.0, mesh_shift_meV=0.0
+        )
         return Symmetrization(vectors, matrices, operations, report)
-    rounds = 0
+    rounds = uncorrected = 0
     while True:
-        blocks, residual = _group_blocks(operations, base, vectors, matrices, at, sites)
+        blocks, residual, defect, exact = _group_blocks(operations, base, vectors, matrices, at, sites)
+        if not rounds:
+            report["representation_defect"] = defect
         if residual <= CONVERGED or rounds == MAX_ROUNDS:
             break
+        # Blocks too far from a representation still bring the table closer to the symmetry.
+        uncorrected += not exact
         vectors, matrices = average(vectors, matrices, operations, blocks, sites)
         rounds += 1
-    report.update(rounds=rounds, residual=float(residual))
+    report.update(rounds=rounds, uncorrected_rounds=uncorrected, residual=float(residual))
     report["mesh_shift_meV"] = judge(levels(at(base, vectors, matrices)), own_levels[here])
     return Symmetrization(vectors, matrices, operations, report)

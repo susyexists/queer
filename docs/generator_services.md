@@ -892,11 +892,17 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
     the model with its image leaves the run's own levels within 0.5 meV (rms). That tells a
     rotation from the same rotation with time reversal, and drops a supercell translation
     that a magnetic order breaks.
-  - The average repeats until every kept operation maps the table onto itself to 1e-10.
+  - Fitted one at a time, the blocks compose only approximately, and an average over them
+    would creep towards the symmetry without reaching it. They are first made an exact
+    representation of the group (Kazhdan's averaging), so one average reaches it. Blocks too
+    far from composing, where nearly degenerate functions leave the fit free, are averaged as
+    they are until a refit brings them close. The average repeats until every kept operation
+    maps the table onto itself to 1e-10.
   - The `model_symmetrization` block lists each operation with its fit residual and level
-    shift, the rejected candidates by test, the rounds, `mesh_shift_meV` (how far the run's
-    own levels moved) and `symmetry_after`, the check of `validation.symmetry` repeated on
-    the averaged model.
+    shift, the rejected candidates by test, the rounds, `uncorrected_rounds`,
+    `representation_defect` (how far the first fit was from composing; null when too far),
+    `mesh_shift_meV` (how far the run's own levels moved) and `symmetry_after`, the check of
+    `validation.symmetry` repeated on the averaged model.
   - The table stays as it was, with `model_not_symmetrized`, when a function sits between
     atoms, the average does not settle, or it moves the run's own levels by more than 0.5 meV.
 - `symmetry_breaking_eV` is small only for a model that keeps the crystal's symmetry between
