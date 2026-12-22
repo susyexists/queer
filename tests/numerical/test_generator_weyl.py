@@ -17,7 +17,7 @@ from weyl_models import stacked, two_node
 from queer.compat.generator.pythtb_params import translate_pythtb
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import capabilities, run
-from queer.compat.generator.weyl import budget_share, settings, shared_projection
+from queer.compat.generator.weyl import CUT_POINTS, budget_share, cut_half_width, settings, shared_projection
 
 FAST = {
     "step_type": "QUEER_WEYL",
@@ -129,6 +129,12 @@ def test_a_fermi_range_searches_every_pair_inside_it(tmp_path):
     np.testing.assert_allclose(
         sorted(node["energy_eV"] for node in data["nodes"]), [-0.3, -0.3, 0.3, 0.3], atol=1e-8
     )
+    # Each pair's lines carry its own bands and one on each side, as far as the model has them.
+    by_index = {node["index"]: node for node in data["nodes"]}
+    assert {tuple(c["bands"]) for c in data["cuts"]} == {(1, 2, 3), (2, 3, 4)}
+    for cut in data["cuts"]:
+        assert cut["band_pair"] == by_index[cut["node"]]["band_pair"]
+        assert cut["bands"] == ([1, 2, 3] if cut["band_pair"] == [1, 2] else [2, 3, 4])
 
 
 def test_a_fermi_range_is_capped_and_says_what_it_left_out(tmp_path):
@@ -314,3 +320,38 @@ def test_the_figure_marks_opposite_charges_that_share_a_projection():
     points = np.array([[0.1, 0.5], [0.1, 0.5], [0.3, 0.2], [0.3, 0.2], [0.0, 0.0], [0.0, 0.0]])
     sign = np.array([1, -1, 1, 1, 1, 0])
     assert shared_projection(points, sign, 1e-6).tolist() == [True, True, False, False, False, False]
+
+
+def test_band_lines_cross_each_family_at_its_node(tmp_path):
+    # d = (sin kx, sin ky, cos kz + 2 - cos kx - cos ky) about the node at kz = +-pi/2: along z
+    # |E| = |sin s|, along x or y |E| = 2 |sin(s/2)|, at distance s from the node.
+    stage(tmp_path, two_node())
+    code, document = run_step(tmp_path, occupied_bands=1)
+    assert code == EXIT_OK, document.get("error")
+    data = json.loads((tmp_path / "Out" / "weyl_nodes.json").read_text())
+    nodes = {node["index"]: node for node in data["nodes"]}
+    cuts = data["cuts"]
+    assert {cut["orbit"] for cut in cuts} == {node["orbit"] for node in data["nodes"]}
+    assert len(cuts) == 3 * len({cut["node"] for cut in cuts})
+    for cut in cuts:
+        node = nodes[cut["node"]]
+        assert cut["band_pair"] == [1, 2] and cut["bands"] == [1, 2]
+        offsets = np.asarray(cut["offsets_invA"])
+        assert len(offsets) == CUT_POINTS and offsets[CUT_POINTS // 2] == 0
+        # The nodes lie pi apart, so the line spans the widest window.
+        np.testing.assert_allclose(offsets, -offsets[::-1], atol=1e-12)
+        assert offsets[-1] == pytest.approx(0.1)
+        lower, upper = np.asarray(cut["energies_eV"])
+        assert lower[CUT_POINTS // 2] == pytest.approx(node["energy_eV"], abs=1e-7)
+        assert upper[CUT_POINTS // 2] - lower[CUT_POINTS // 2] < 1e-7
+        exact = np.abs(np.sin(offsets)) if cut["label"] == "kz" else 2 * np.abs(np.sin(offsets / 2))
+        np.testing.assert_allclose(upper, exact, atol=1e-6)
+        np.testing.assert_allclose(lower, -exact, atol=1e-6)
+    assert sorted({cut["label"] for cut in cuts}) == ["kx", "ky", "kz"]
+
+
+@pytest.mark.parametrize(
+    ("nearest", "width"), [(None, 0.1), (float("nan"), 0.1), (0.03, 0.06), (0.001, 0.01), (2.0, 0.1)]
+)
+def test_a_band_line_spans_twice_the_distance_to_the_nearest_node(nearest, width):
+    assert cut_half_width(nearest) == pytest.approx(width)

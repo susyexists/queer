@@ -890,8 +890,11 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
 The step writes the `weyl` block (counts, net chirality, orbits, E_F and the model's
 charge-neutral level at its electron count), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,
 its energy against E_F and the charge-neutral level, the gap, both chiralities, class,
-type, velocities and flux cube) and `Out/weyl_nodes_bz.png`, where opposite charges that
-project onto one point get a marker of their own.
+type, velocities and flux cube, and `cuts`: bands N-1..N+2 along kx, ky and kz through one
+node of each family, the 8 families of a pair nearest E_F, as Xu et al. draw the TaP cones in
+Sci. Adv. 1, e1501092; a line spans twice the distance to the node's nearest neighbour, within
+0.01-0.1 1/A, so it shows the cone and its partner) and `Out/weyl_nodes_bz.png`, where opposite
+charges that project onto one point get a marker of their own.
 
 ### Anomalous Hall conductivity of a Wannier model (QUEER only)
 
