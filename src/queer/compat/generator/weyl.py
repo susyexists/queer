@@ -26,7 +26,9 @@ reasons, counts by class, net chirality, orbits, E_F and the model's
 charge-neutral level at its electron count), ``Out/weyl_nodes.json`` (every node:
 fractional and Cartesian k, energy against E_F and the charge-neutral level, gap,
 chirality from the flux and from sign det J, class, type, velocities, the flux
-cube, and how far the model's smallest near-symmetry breaking can move it) and
+cube, and how far the model's smallest near-symmetry breaking can move it, with
+``cuts``: bands N-1..N+2 along kx, ky and kz through one node of each family, the
+families nearest E_F first, as Xu et al. draw the cones of TaP) and
 ``Out/weyl_nodes_bz.png``. ``weyl_near_symmetry`` marks a pair whose nodes such a
 breaking can move farther than their nearest neighbour: their number and places
 are not settled at the model's accuracy.
@@ -39,8 +41,9 @@ from typing import Any
 
 import numpy as np
 
-from ...observables._node_table import NodeTable
+from ...observables._node_table import SCAN_WINDOW, NodeTable
 from ...observables.nodes import CLASSES, ORIGINS, node_table, pairs_near_fermi, weyl_points
+from ...physics.nodes import window_bands
 from .plots import new_figure, save_figure
 from .results import (
     ERR_BAD_PARAMS,
@@ -60,6 +63,12 @@ CHECKPOINT_FILE = f"{OUT_DIR}/weyl_nodes_checkpoint.json"
 # Matrices of n_orb^2 a k-point holds at once in the search (H, its three
 # derivatives and the eigenvectors).
 MATRICES_PER_K = 8
+# Band lines through the nodes: the families of a pair nearest E_F, the samples of a line
+# (odd, so one sits on the node) and its half-width bounds (1/A).
+CUT_FAMILIES = 8
+CUT_POINTS = 41
+CUT_WIDTH = (0.01, 0.1)
+CUT_AXES = ("kx", "ky", "kz")
 
 
 def settings(params) -> dict[str, Any]:
@@ -376,6 +385,7 @@ def _search_pairs(
         context.workspace / NODES_FILE,
         {
             "nodes": nodes,
+            "cuts": band_cuts(table, nodes),
             "pairs": [p["band_pair"] for p in pairs],
             "reciprocal_vectors_invA": np.asarray(context.model.g_vec, float),
             "lattice_vectors_A": np.asarray(context.model.lattice, float),
@@ -397,6 +407,9 @@ def _search_pairs(
                 "chirality_source": "flux: the integer surface flux; local_model: sign det J of the "
                 "two-band model at the node (no flux was had); none: undetermined",
                 "type": "II when |J^-T t| > 1 (the cone tips over), I otherwise",
+                "cuts": "bands (counted from 1) along a Cartesian axis through the node `node`: "
+                "offsets_invA from it, energies_eV[band][point] relative to E_F; half-width twice "
+                "nearest_node_invA, within 0.01-0.1 1/A",
             },
         },
     )
@@ -407,6 +420,69 @@ def _search_pairs(
         f"Weyl points: {len(counted)} nodes in {len(pairs)} band pair(s) "
         f"{[p['band_pair'] for p in pairs]}, net chirality {block['net_chirality']}, {block['status']}"
     )
+
+
+def cut_half_width(nearest: float | None) -> float:
+    """Twice the distance to the nearest node, so the line shows the cone and its partner."""
+    if nearest is None or not np.isfinite(nearest):
+        return CUT_WIDTH[1]
+    return float(np.clip(2.0 * nearest, *CUT_WIDTH))
+
+
+def cut_nodes(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One node of each family (orbit of counted nodes), the one nearest Gamma; per pair
+    the ``CUT_FAMILIES`` families whose mean energy is nearest E_F."""
+    families: dict[tuple[int, ...], dict[int, list[dict[str, Any]]]] = {}
+    for node in nodes:
+        if node["class"] in ("weyl", "higher_order"):
+            families.setdefault(tuple(node["band_pair"]), {}).setdefault(node["orbit"], []).append(node)
+    chosen = []
+    for pair in sorted(families):
+        ranked = sorted(
+            families[pair].values(), key=lambda members: abs(np.mean([n["energy_eV"] for n in members]))
+        )
+        for members in ranked[:CUT_FAMILIES]:
+            chosen.append(min(members, key=lambda n: (float(np.linalg.norm(n["k_cart_invA"])), n["index"])))
+    return chosen
+
+
+def band_cuts(table: NodeTable, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bands N-1..N+2 (E - E_F) along kx, ky and kz through the nodes of :func:`cut_nodes`."""
+    steps = np.linspace(-1.0, 1.0, CUT_POINTS)
+    cuts: list[dict[str, Any]] = []
+    chosen = cut_nodes(nodes)
+    for pair in sorted({tuple(n["band_pair"]) for n in chosen}):
+        lines = [
+            (node, axis, cut_half_width(node["nearest_node_invA"]))
+            for node in chosen
+            if tuple(node["band_pair"]) == pair
+            for axis in range(3)
+        ]
+        cartesian = np.concatenate(
+            [
+                np.asarray(node["k_cart_invA"], float) + np.outer(width * steps, np.eye(3)[axis])
+                for node, axis, width in lines
+            ]
+        )
+        # One scan per pair on the search's own workers; its window is the pair and a band each side.
+        lower = pair[0] - 1
+        bands = table.scan(table.fractional(cartesian), lower)[2] - table.fermi
+        lo, hi = window_bands(table.nbnd, lower, SCAN_WINDOW)
+        for i, (node, axis, width) in enumerate(lines):
+            block = bands[i * CUT_POINTS : (i + 1) * CUT_POINTS]
+            cuts.append(
+                {
+                    "node": node["index"],
+                    "orbit": node["orbit"],
+                    "band_pair": list(pair),
+                    "bands": list(range(lo + 1, hi + 1)),
+                    "direction_cart": np.eye(3)[axis].tolist(),
+                    "label": CUT_AXES[axis],
+                    "offsets_invA": [round(float(x), 7) for x in width * steps],
+                    "energies_eV": [[round(float(e), 7) for e in band] for band in block.T],
+                }
+            )
+    return cuts
 
 
 def charge_neutral(occupation: dict[str, Any], first: dict[str, Any]) -> dict[str, Any]:
