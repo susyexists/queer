@@ -118,6 +118,7 @@ WARN_FERMI_OUTSIDE_GAP = "fermi_outside_model_gap"
 WARN_NEAR_SYMMETRY = "weyl_near_symmetry"
 WARN_AHC_UNCONVERGED = "ahc_unconverged"
 WARN_AHC_NO_SOC = "ahc_without_spin_orbit"
+WARN_MODEL_NOT_SYMMETRIZED = "model_not_symmetrized"
 
 APPROXIMATION_NOTE = (
     "Tight-binding (diagonal position) approximation, as in the Generator's PythTB engine: every "

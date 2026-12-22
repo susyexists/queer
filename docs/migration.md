@@ -1,5 +1,15 @@
 # Migration notes
 
+## Unreleased: a model that keeps its run's symmetries exactly
+
+- `QUEER_WEYL` gains `symmetrize_model` (default off). It averages the hop table over the
+  operations the Wannier run's own levels keep, each acting through a representation fitted to
+  the model, so that a node a symmetry pins stays where the symmetry puts it. The `weyl` results
+  are unchanged when it is off.
+- New `queer.physics.model_symmetry`: `space_operations`, `fit_blocks`, `average`,
+  `symmetrize` and their helpers.
+- New warning code `model_not_symmetrized`.
+
 ## QUEER 1.8.11: Hall meshes refined where the error is
 
 - `QUEER_WANNIER_AHC` splits the cells of each mesh that hold the largest errors, by the new

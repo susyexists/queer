@@ -41,6 +41,7 @@ import numpy as np
 
 from ...observables._node_table import NodeTable
 from ...observables.nodes import CLASSES, ORIGINS, node_table, pairs_near_fermi, weyl_points
+from .model_symmetrization import symmetrize_model
 from .plots import new_figure, save_figure
 from .results import (
     ERR_BAD_PARAMS,
@@ -171,6 +172,8 @@ def run_weyl(context: WannierStepContext) -> None:
             f"{list(context.periodic)} only."
         )
         return
+    if params.get("symmetrize_model"):
+        symmetrize_model(context)
     spacing = settings(params)["mesh_spacing"]
     execution = context.parallel("Weyl node search", MATRICES_PER_K, mesh_points(context, spacing))
     # One table for the band selection and every pair: they share its workers and its meshes.

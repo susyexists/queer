@@ -882,6 +882,23 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   2.7.2's `WeylChirality` reports the opposite sign (an exact two-node model shows it).
   Compare nodes like for like: `ws_correction: off` for WannierTools, which reads no
   `wsvec`, and `recompute` or `file` for postw90 and WannierBerri.
+- `symmetrize_model` (off by default) averages the hop table over the operations the run's
+  own levels keep, so the model keeps them exactly between the k-points too
+  (`queer.physics.model_symmetry.symmetrize`, WannSymm's group average). How an operation
+  carries the functions of an atom onto those of its image is fitted to the model's own
+  Hamiltonian on the run's k-points, not built from the projections: maximal localisation
+  turns atomic orbitals into hybrids that no longer transform like them.
+  - An operation of the crystal, with or without time reversal, counts only when averaging
+    the model with its image leaves the run's own levels within 0.5 meV (rms). That tells a
+    rotation from the same rotation with time reversal, and drops a supercell translation
+    that a magnetic order breaks.
+  - The average repeats until every kept operation maps the table onto itself to 1e-10.
+  - The `model_symmetrization` block lists each operation with its fit residual and level
+    shift, the rejected candidates by test, the rounds, `mesh_shift_meV` (how far the run's
+    own levels moved) and `symmetry_after`, the check of `validation.symmetry` repeated on
+    the averaged model.
+  - The table stays as it was, with `model_not_symmetrized`, when a function sits between
+    atoms, the average does not settle, or it moves the run's own levels by more than 0.5 meV.
 - `symmetry_breaking_eV` is small only for a model that keeps the crystal's symmetry between
   its k-points ([Images of the long hops](#images-of-the-long-hops)). In a TaAs model the 16
   W2 nodes, equal by symmetry, spread over 3.2 meV with `recompute`, 1.5 meV with `off` and

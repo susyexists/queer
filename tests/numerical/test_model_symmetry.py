@@ -1,0 +1,164 @@
+"""Symmetrising a tight-binding table with representations fitted to the model itself."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from symmetric_models import (
+    ATOMS,
+    LATTICE,
+    MIRROR_Z,
+    SCREW,
+    SPECIES,
+    blocks,
+    find_operation,
+    hermitian_noise,
+    positions,
+    random_table,
+    sites,
+    symmetric,
+)
+
+from queer.physics.model_symmetry import (
+    SpaceOperation,
+    average,
+    bloch,
+    fit_blocks,
+    largest_group,
+    shift_hops,
+    space_operations,
+    symmetrize,
+)
+
+
+def _levels(stack):
+    return np.linalg.eigvalsh(stack)
+
+
+def _judge(moved, own):
+    return float(np.sqrt(np.mean((np.asarray(moved) - np.asarray(own)) ** 2)) * 1000.0)
+
+
+def _gap_between_images(vectors, matrices, operation, rng):
+    points = rng.uniform(-0.5, 0.5, size=(16, 3))
+    images = points @ operation.k_action()
+    own = _levels(bloch(vectors, matrices, positions(), points))
+    moved = _levels(bloch(vectors, matrices, positions(), images))
+    return float(np.abs(own - moved).max())
+
+
+def test_the_screw_crystal_has_its_operations_identity_first():
+    operations = space_operations(LATTICE, ATOMS, SPECIES)
+    assert operations[0].is_identity
+    keys = {op.key for op in operations}
+    assert all(a.then(b).key in keys for a in operations for b in operations)
+    for operation in operations:
+        landed = ATOMS @ operation.rotation + operation.translation
+        assert np.allclose(landed, ATOMS[operation.permutation] + operation.offsets, atol=1e-9)
+    assert len(operations) == 4  # E, the screw, inversion and the mirror, each with its own translation
+
+
+@pytest.mark.parametrize("antiunitary", [False, True])
+def test_a_known_representation_averages_into_an_exact_symmetry(antiunitary):
+    rng = np.random.default_rng(1)
+    operation = find_operation(*(MIRROR_Z if antiunitary else SCREW), antiunitary=antiunitary)
+    vectors, matrices = symmetric(rng, operation)
+    assert _gap_between_images(vectors, matrices, operation, rng) < 1e-10
+    noisy = random_table(rng, 32)
+    assert _gap_between_images(*noisy, operation, rng) > 1e-2
+
+
+def test_the_fit_recovers_a_representation_hidden_by_local_rotations():
+    rng = np.random.default_rng(2)
+    operation = find_operation(*SCREW)
+    vectors, matrices = symmetric(rng, operation)
+    turns = [np.linalg.qr(rng.normal(size=(8, 8)) + 1j * rng.normal(size=(8, 8)))[0] for _ in range(4)]
+    gauge = np.zeros((32, 32), dtype=complex)
+    for rows, turn in zip(sites(), turns, strict=True):
+        gauge[np.ix_(rows, rows)] = turn
+    matrices = gauge @ matrices @ gauge.conj().T
+    mesh = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), axis=-1).reshape(-1, 3) / 3
+    source = bloch(vectors, matrices, positions(), mesh @ np.linalg.inv(operation.k_action()))
+    fit = fit_blocks(source, bloch(vectors, matrices, positions(), mesh), sites(), operation.permutation)
+    assert fit is not None
+    assert fit.residual < 1e-10
+    assert fit.uniqueness > 1e6
+    for a, block in enumerate(fit.blocks):
+        assert np.allclose(block @ block.conj().T, np.eye(8), atol=1e-10)
+        expected = turns[operation.permutation[a]] @ blocks(operation)[a] @ turns[a].conj().T
+        phase = np.vdot(expected, block) / abs(np.vdot(expected, block))
+        assert np.allclose(block, phase * expected, atol=1e-8)
+
+
+@pytest.mark.parametrize("magnetic", [False, True])
+def test_symmetrizing_keeps_exactly_the_operations_the_noise_hid(magnetic):
+    """The screw and {m_z}T map k alike: only the levels after averaging tell which one the model has."""
+    rng = np.random.default_rng(3)
+    true = find_operation(*(MIRROR_Z if magnetic else SCREW), antiunitary=magnetic)
+    vectors, matrices = symmetric(rng, true)
+    noisy = matrices + 2e-5 * hermitian_noise(rng, vectors, 32)
+    assert _gap_between_images(vectors, noisy, true, rng) > 1e-6
+    result = symmetrize(
+        vectors,
+        noisy,
+        positions(),
+        sites(),
+        space_operations(LATTICE, ATOMS, SPECIES),
+        (4, 4, 4),
+        _levels,
+        _judge,
+        0.5,
+    )
+    kept = {(tuple(op.rotation.ravel()), op.antiunitary) for op in result.operations}
+    assert kept == {(tuple(np.eye(3, dtype=int).ravel()), False), (tuple(true.rotation.ravel()), magnetic)}
+    assert result.report["residual"] < 1e-10
+    assert _gap_between_images(result.translations, result.hopping, true, rng) < 1e-9
+    assert result.report["mesh_shift_meV"] < 0.5
+    rejected = result.report["rejected"]
+    assert rejected["levels"] > 0 and rejected["average"] > 0
+
+
+def test_a_supercell_translation_counts_only_when_the_order_keeps_it():
+    rng = np.random.default_rng(4)
+    atoms = np.array([[0.1, 0.2, 0.0], [0.1, 0.2, 0.5]])
+    candidates = space_operations(LATTICE, atoms, ["A", "A"])
+    shift = next(op for op in candidates if np.array_equal(op.rotation, np.eye(3)) and not op.is_identity)
+    vectors, matrices = random_table(rng, 4)
+    sites = [np.arange(2), np.arange(2, 4)]
+    positions = np.repeat(atoms, 2, axis=0)
+    identity = [np.eye(2, dtype=complex)] * 2
+    kept_vectors, kept = average(vectors, matrices, [candidates[0], shift], [identity, identity], sites)
+
+    def translations(vectors, matrices):
+        result = symmetrize(vectors, matrices, positions, sites, candidates, (4, 4, 4), _levels, _judge, 0.5)
+        return [
+            op
+            for op in result.operations
+            if op.rotation.tolist() == np.eye(3).tolist() and not op.is_identity
+        ]
+
+    assert len(translations(kept_vectors, kept)) == 1
+    assert not translations(vectors, matrices)
+
+
+def test_moving_functions_by_lattice_vectors_only_relabels_the_hops():
+    rng = np.random.default_rng(5)
+    vectors, matrices = random_table(rng, 32)
+    cells = rng.integers(-1, 2, size=(32, 3))
+    moved_vectors, moved = shift_hops(vectors, matrices, cells[None, :, :] - cells[:, None, :])
+    points = rng.uniform(-0.5, 0.5, size=(5, 3))
+    before = _levels(bloch(vectors, matrices, positions() + cells, points))
+    after = _levels(bloch(moved_vectors, moved, positions(), points))
+    assert np.allclose(before, after, atol=1e-10)
+    back_vectors, back = shift_hops(moved_vectors, moved, cells[:, None, :] - cells[None, :, :])
+    order = np.lexsort(back_vectors.T[::-1])
+    assert np.allclose(back[order], matrices[np.lexsort(vectors.T[::-1])])
+
+
+def test_the_largest_group_drops_an_operation_whose_products_are_missing():
+    operations = space_operations(LATTICE, ATOMS, SPECIES)
+    assert largest_group(operations) == list(range(len(operations)))
+    partial = [operations[0], operations[1], operations[2]]
+    assert len(largest_group(partial)) == 2
+    assert largest_group([operations[0]]) == [0]
+    assert all(isinstance(op, SpaceOperation) for op in operations)
