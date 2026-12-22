@@ -428,14 +428,38 @@ def exact_representation(
     return current, first, True
 
 
+def symmetric_positions(
+    positions, sites: Sequence[np.ndarray], operations: Sequence[SpaceOperation]
+) -> np.ndarray:
+    """The functions' fractional positions averaged over ``operations`` (a group), atom by atom.
+
+    Each operation's image of the atom that lands on an atom is one estimate of it; their mean
+    keeps the group exactly. Every function of an atom sits at the atom.
+    """
+    given = np.asarray(positions, float)
+    out = given.copy()
+    for b, rows in enumerate(sites):
+        if not len(rows):
+            continue
+        estimates = []
+        for operation in operations:
+            a = int(np.flatnonzero(operation.permutation == b)[0])
+            estimates.append(
+                given[sites[a][0]] @ operation.rotation + operation.translation - operation.offsets[a]
+            )
+        out[rows] = np.mean(estimates, axis=0)
+    return out
+
+
 @dataclass
 class Symmetrization:
-    """What :func:`symmetrize` kept, judged and changed."""
+    """What :func:`symmetrize` kept, judged and changed, and the positions it used."""
 
     translations: np.ndarray
     hopping: np.ndarray
     operations: list[SpaceOperation]
     report: dict[str, Any]
+    positions: np.ndarray
 
 
 def _unfold(stack, points, divisions, positions) -> np.ndarray:
@@ -565,7 +589,10 @@ def symmetrize(
         report.update(
             rounds=0, uncorrected_rounds=0, residual=0.0, representation_defect=0.0, mesh_shift_meV=0.0
         )
-        return Symmetrization(vectors, matrices, operations, report)
+        return Symmetrization(vectors, matrices, operations, report, np.asarray(positions, float))
+    # Positions read from a file keep its rounding, which breaks the group the hops keep and
+    # leaves a floor of that size in every fit: the fits use them averaged over the group.
+    positions = symmetric_positions(positions, sites, operations)
     rounds = uncorrected = 0
     while True:
         blocks, residual, defect, exact = _group_blocks(operations, base, vectors, matrices, at, sites)
@@ -579,4 +606,4 @@ def symmetrize(
         rounds += 1
     report.update(rounds=rounds, uncorrected_rounds=uncorrected, residual=float(residual))
     report["mesh_shift_meV"] = judge(levels(at(base, vectors, matrices)), own_levels[here])
-    return Symmetrization(vectors, matrices, operations, report)
+    return Symmetrization(vectors, matrices, operations, report, positions)

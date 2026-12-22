@@ -7,7 +7,7 @@
   the model, so that a node a symmetry pins stays where the symmetry puts it. The `weyl` results
   are unchanged when it is off.
 - New `queer.physics.model_symmetry`: `space_operations`, `fit_blocks`, `average`,
-  `exact_representation`, `multiplication`, `symmetrize` and their helpers.
+  `exact_representation`, `multiplication`, `symmetric_positions`, `symmetrize` and their helpers.
 - New warning code `model_not_symmetrized`.
 
 ## QUEER 1.8.11: Hall meshes refined where the error is

@@ -30,6 +30,7 @@ from queer.physics.model_symmetry import (
     largest_group,
     shift_hops,
     space_operations,
+    symmetric_positions,
     symmetrize,
 )
 
@@ -241,3 +242,38 @@ def test_functions_that_leave_the_fit_free_are_averaged_until_their_blocks_compo
     assert result.report["residual"] < 1e-10
     for operation in result.operations:
         assert _gap_between_images(result.translations, result.hopping, operation, rng) < 1e-9
+
+
+def test_rounded_positions_are_averaged_back_onto_the_group():
+    rng = np.random.default_rng(8)
+    group = whole_group()
+    exact = positions()
+    assert np.abs(symmetric_positions(exact, sites(), group) - exact).max() < 1e-15
+    rounded = np.repeat(ATOMS + 1e-7 * rng.uniform(-1, 1, size=ATOMS.shape), 8, axis=0)
+    fixed = symmetric_positions(rounded, sites(), group)
+    assert np.abs(fixed - rounded).max() < 2e-7
+    atoms = fixed[[rows[0] for rows in sites()]]
+    for operation in group:
+        landed = atoms @ operation.rotation + operation.translation - operation.offsets
+        assert np.abs(landed - atoms[operation.permutation]).max() < 1e-15
+
+
+def test_positions_rounded_by_a_file_leave_no_floor():
+    """Rounding breaks the group the hops keep, by as much as it moves the atoms, in every fit."""
+    rng = np.random.default_rng(6)
+    vectors, matrices = symmetric_under(rng, whole_group())
+    noisy = matrices + 1e-3 * hermitian_noise(rng, vectors, 32)
+    rounded = np.repeat(ATOMS + 1e-8 * rng.uniform(-1, 1, size=ATOMS.shape), 8, axis=0)
+    result = symmetrize(
+        vectors,
+        noisy,
+        rounded,
+        sites(),
+        space_operations(LATTICE, ATOMS, SPECIES),
+        (4, 4, 4),
+        _levels,
+        _judge,
+        50.0,
+    )
+    assert len(result.operations) == 8
+    assert result.report["rounds"] == 1 and result.report["residual"] < 1e-12

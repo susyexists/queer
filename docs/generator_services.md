@@ -898,6 +898,9 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
     far from composing, where nearly degenerate functions leave the fit free, are averaged as
     they are until a refit brings them close. The average repeats until every kept operation
     maps the table onto itself to 1e-10.
+  - The fits use the atoms averaged over the group (`atom_shift_A`, the largest move). A .win
+    keeps positions to seven decimals, which breaks the group by up to 1e-7 Å and would leave a
+    floor of that size in every fit.
   - The `model_symmetrization` block lists each operation with its fit residual and level
     shift, the rejected candidates by test, the rounds, `uncorrected_rounds`,
     `representation_defect` (how far the first fit was from composing; null when too far),

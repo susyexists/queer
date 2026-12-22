@@ -27,7 +27,8 @@ def stage(directory, centres=None, seed=7):
     rng = np.random.default_rng(seed)
     vectors, matrices = symmetric(rng, find_operation(*SCREW))
     noisy = matrices + 2e-5 * hermitian_noise(rng, vectors, matrices.shape[1])
-    atoms = ATOMS @ LATTICE
+    # Off by as much as a .win's seven decimals leave the atoms of a real structure.
+    atoms = ATOMS @ LATTICE + np.random.default_rng(seed + 1).uniform(-5e-8, 5e-8, size=ATOMS.shape)
     if centres is None:  # functions near their atoms, as maximal localisation leaves them
         centres = np.repeat(atoms, 8, axis=0) + rng.normal(scale=0.05, size=(32, 3))
     Wannier90Job(
@@ -56,7 +57,9 @@ def test_the_model_keeps_the_screw_of_its_levels_exactly(tmp_path):
     assert block["applied"] is True, block.get("reason")
     kept = [(op["rotation"], op["antiunitary"]) for op in block["operations"]]
     assert kept == [(np.eye(3, dtype=int).tolist(), False), ([[-1, 0, 0], [0, -1, 0], [0, 0, 1]], False)]
-    assert block["residual"] < 1e-8 and block["mesh_shift_meV"] < 0.5
+    assert block["residual"] < 1e-12 and block["mesh_shift_meV"] < 0.5
+    assert block["rounds"] == 1 and block["uncorrected_rounds"] == 0
+    assert 1e-9 < block["atom_shift_A"] < 1e-7
     before = document["validation"]["symmetry"]
     after = block["symmetry_after"]
     assert before["operations"] == after["operations"] == 2

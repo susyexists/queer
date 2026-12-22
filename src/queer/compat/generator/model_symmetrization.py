@@ -95,6 +95,8 @@ def _averaged(context: WannierStepContext) -> dict[str, Any]:
     except ValueError as error:  # an inconsistency the averaging found: the step goes on unsymmetrised
         return {"reason": str(error)}
     report: dict[str, Any] = dict(result.report, tolerance_meV=MESH_TOLERANCE_MEV)
+    moved = (result.positions - atoms[atom_of]) @ lattice
+    report["atom_shift_A"] = float(np.linalg.norm(moved, axis=1).max())
     if len(result.operations) == 1:
         return dict(report, reason="the run's levels keep no operation besides the identity.")
     if report["residual"] > SETTLED:
