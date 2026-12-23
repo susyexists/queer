@@ -10,6 +10,14 @@
   `exact_representation`, `multiplication`, `symmetric_positions`, `symmetrize` and their helpers.
 - New warning code `model_not_symmetrized`.
 
+## Unreleased: band lines through the Weyl nodes
+
+- `Out/weyl_nodes.json` of `QUEER_WEYL` gains `cuts`: for one node of each family (orbit of counted
+  nodes; per pair the 8 whose mean energy is nearest E_F) the bands N-1..N+2 along kx, ky and kz,
+  `energies_eV[band][point]` against E_F at `offsets_invA` from the node. A line spans twice the
+  node's `nearest_node_invA`, within 0.01-0.1 1/A, and its middle sample sits on the node. The
+  lines are solved on the search's own workers after it ends; nothing else in the file changes.
+
 ## QUEER 1.8.11: Hall meshes refined where the error is
 
 - `QUEER_WANNIER_AHC` splits the cells of each mesh that hold the largest errors, by the new
