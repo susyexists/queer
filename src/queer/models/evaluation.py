@@ -5,7 +5,6 @@ from __future__ import annotations
 import inspect
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import lru_cache
 
 import numpy as np
 from scipy.linalg import eigh
@@ -17,23 +16,12 @@ from .contracts import EigenstateBatch
 _POINT_EXECUTION = ContextVar("queer_observable_point_execution", default=None)
 
 
-def _accepts_keyword(method, keyword):
+def _skips_position_moments(model):
+    """Whether ``model.derivatives`` takes ``position_moments``."""
     try:
-        return keyword in inspect.signature(method).parameters
+        return "position_moments" in inspect.signature(model.derivatives).parameters
     except (TypeError, ValueError):
         return False
-
-
-@lru_cache(maxsize=None)
-def _class_skips_position_moments(model_type):
-    return _accepts_keyword(getattr(model_type, "derivatives", None), "position_moments")
-
-
-def _skips_position_moments(model):
-    """Whether ``model.derivatives`` takes ``position_moments`` (an instance override is checked itself)."""
-    if "derivatives" in getattr(model, "__dict__", {}):
-        return _accepts_keyword(model.derivatives, "position_moments")
-    return _class_skips_position_moments(type(model))
 
 
 @contextmanager
