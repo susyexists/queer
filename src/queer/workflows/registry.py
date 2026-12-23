@@ -40,6 +40,13 @@ def _arguments(config, model):
     return params
 
 
+def _half_meshable(grid):
+    """Whether a Gamma-origin grid has a half mesh: even counts along every sampled axis."""
+    counts = np.asarray(grid, int)
+    sampled = counts > 1
+    return bool(sampled.any()) and not np.any(counts[sampled] % 2)
+
+
 def _save_result(store, case, result, **metadata):
     store.commit(case, result.arrays, metadata={**result.artifact_metadata(), **metadata})
 
@@ -92,6 +99,8 @@ def calculate_registered(config, model, store):
     if adaptive and ("kpoints" in config.parameters or "weights" in config.parameters):
         raise ValueError("Adaptive integration requires a grid without explicit kpoints or weights")
     params.pop("grid", None)
+    explicit = {"kpoints", "weights"} & set(config.parameters)
+    halves_grid = "convergence_grid" in signature.parameters and not explicit
     maximum_levels = integration.get("max_levels", 4) if adaptive else 1
     default_grid = signature.parameters.get("grid")
     base_grid = np.asarray(
@@ -109,6 +118,11 @@ def calculate_registered(config, model, store):
         if level:
             points = kmesh(grid)
             weights = normalized_weights(points)
+        if halves_grid:
+            # The tiles of a sampled grid carry its half mesh, as a direct call with that grid does.
+            params.pop("convergence_grid", None)
+            if _half_meshable(grid):
+                params["convergence_grid"] = [int(count) for count in grid]
         if adaptive and len(points) > integration.get("max_points", 1000000):
             raise RuntimeError("Adaptive integration exhausted max_points before convergence")
         cases = []

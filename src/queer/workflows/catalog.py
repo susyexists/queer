@@ -64,7 +64,14 @@ for _module, _names in {
     ),
     ".observables.transport": ("boltz_transport",),
     ".observables.optical": ("optical_conductivity",),
-    ".observables.nonlinear": ("shift_current", "cpge", "shg", "pockels", "second_order_static"),
+    ".observables.nonlinear": (
+        "shift_current",
+        "cpge",
+        "photocurrent",
+        "shg",
+        "pockels",
+        "second_order_static",
+    ),
 }.items():
     for _name in _names:
         _capabilities: tuple[str, ...] = ()
@@ -82,6 +89,8 @@ def validate_parameters(name, parameters):
     unexpected = set(parameters) - spec.parameter_names()
     if unexpected:
         raise ValueError(f"Unknown {name} parameters: {', '.join(sorted(unexpected))}")
+    if "convergence_grid" in parameters and "kpoints" not in parameters:
+        raise ValueError("convergence_grid is for explicit kpoints; a grid run halves its own grid")
     signature = inspect.signature(spec.calculator())
     for key, value in signature.parameters.items():
         if key in {"model", "execution", "checkpoint"} or value.default is not inspect.Parameter.empty:

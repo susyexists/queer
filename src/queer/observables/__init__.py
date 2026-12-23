@@ -33,7 +33,7 @@ for _module, _names in {
     "integrated": ("ahc", "anc", "berry_curvature_dipole", "orbital_magnetization", "shc", "drude_weight"),
     "transport": ("boltz_transport",),
     "optical": ("optical_conductivity", "dielectric_function"),
-    "nonlinear": ("shift_current", "cpge", "shg", "pockels", "second_order_static"),
+    "nonlinear": ("shift_current", "cpge", "photocurrent", "shg", "pockels", "second_order_static"),
 }.items():
     for _name in _names:
         _EXPORTS[_name] = (f".{_module}", _name)

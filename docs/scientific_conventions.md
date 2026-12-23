@@ -245,6 +245,7 @@ field-current term also follows directly from `j=-e*(i/hbar)[H+e E·R,R]`.
 | `second_order_static` | Real adiabatic `chi2(0;0,0)` in pm/V; default regulator eta is `1e-4` eV. Requires constant occupied rank, chemical potential farther than `10*eta` from sampled bands, and occupations within `1e-10` of zero/one. Reduce eta and refine the grid to verify convergence. |
 | `shift_current` | Real symmetric-input dc conductivity `sigma_abc(0;w,-w)`, microA/V², using the generalized dipole derivative and normalized Lorentzian/Gaussian resonance. Electron charge is `-e` and the shift-vector convention is `R_nm=-partial arg(r_nm)+A_nn-A_mm`. |
 | `cpge` | Purely imaginary antisymmetric-input circular injection tensor, A/(V² s), `d j_a/dt=cpge_abc E_b conj(E_c)`. `helicity_rate` is the equivalent real tensor multiplying `i E cross conj(E)`. A positive `relaxation_time_seconds` additionally produces `steady_cpge` in microA/V². |
+| `photocurrent` | One pass for `E(t)=E exp(-i*omega*t)+c.c.`: `shift_current` sigma (microA/V², symmetric, `j_a=2 sigma_abc Re(E_b conj(E_c))`), `magnetic_shift_current` mu (microA/V², antisymmetric, `j_a=2 mu_abc Im(E_b conj(E_c))`), `cpge` and `helicity_rate` as above, and `magnetic_injection_current` L (A/(V² s), symmetric, `d j_a/dt=L_abc Re(E_b conj(E_c))`). Without the antiresonant line the normal pair is `shift_current` and `cpge`. Wang and Qian's tensors are `sigma_NSC=sigma`, `sigma_MSC=-i mu`, `eta_NIC=cpge/2` and `eta_MIC=L/2`. |
 
 Shift and circular injection expressions follow
 [Sipe and Shkrebtii](https://journals.aps.org/prb/abstract/10.1103/PhysRevB.61.5337)
@@ -253,6 +254,19 @@ These are independent-electron electronic responses: excitons, local-field
 screening, ionic/phonon electro-optic contributions, and general scattering
 vertex corrections are not inferred from the exported tight-binding matrices.
 CPGE without a supplied lifetime is a rate rather than a steady conductivity.
+
+The magnetic pair are the time-odd parts of the same two integrands, following
+[Wang and Qian](https://doi.org/10.1038/s41524-020-00462-9): with
+`P=r^b_mn r^c_nm;a` and `X=r^b_mn [r^c,v^a]_nm`, sigma is the imaginary symmetric
+part of P and mu its real antisymmetric part, L the real symmetric part of X and
+`cpge` its imaginary antisymmetric part. mu follows the derivation in their
+supplement; their printed Eq. 11 carries the opposite sign. Under an antiunitary
+operation the magnetic pair change sign (`T -> -R⊗R⊗R T`, `queer.physics.tensor_symmetry`):
+time reversal forbids mu and L, and PT forbids sigma and `cpge` but allows mu and L.
+The antiresonant line `delta(omega+E)` enters with each tensor's parity in omega,
+even for sigma and L and odd for mu and `cpge`. Levels within `degeneracy_tol="auto"`
+(eta/2) form one block on their mean level, so a pair a fitted model splits by less
+than the broadening resolves acts as the degenerate pair it stands for.
 
 ## Numerical acceptance and material convergence
 
@@ -269,6 +283,15 @@ the stated electron-charge/helicity convention, within `2e-7` relative error.
 Block rotations, nonorthogonal basis changes, origin/Cartesian transformations,
 unequal-weight workflow tiles, process workers, and bounded-memory batches
 provide separate covariance and execution checks.
+
+`photocurrent` reproduces `shift_current` and `cpge` within `1e-11`. A
+finite-difference projector oracle, which never forms a band derivative, checks
+all four integrands block by block within `2e-5`, also on Kramers pairs; for two
+bands L is the quantum metric times the velocity difference and `cpge` half the
+curvature times it. Exact time-reversal and inversion images of random spinor
+models flip exactly the odd tensors, models with T, PT or P keep only what the
+magnetic Neumann rule allows, and the component counts of nine point groups match
+the tabulated tensor forms.
 
 Topology/Hall tests include analytic Chern phases, outward Weyl flux, Wilson
 winding, polarization quanta, sheet/bulk conversion, finite-basis curvature

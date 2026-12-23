@@ -1,5 +1,28 @@
 # Migration notes
 
+## Unreleased: normal and magnetic photocurrents in one pass
+
+- New `queer.observables.photocurrent`, also a registered workflow: the shift current, the
+  magnetic shift current (circular light, time-odd), the circular injection current and the
+  magnetic injection current (linear light, time-odd) from one pass over the k-points. Its
+  `shift_current` and `cpge` without the antiresonant line are those of `shift_current` and
+  `cpge`. It adds `degeneracy_tol="auto"`, binned accumulation, the half-mesh estimate of
+  every tensor, sheet values for films and per-k-point maps.
+- New `queer.physics.tensor_symmetry`: the components a magnetic point group allows each
+  tensor, and how far a computed one lies outside them. New
+  `queer.physics.model_symmetry.magnetic_operations`: the group `symmetrize` would average
+  over, without averaging.
+- New `queer.models.transforms`: `time_reversal_matrix` and `time_reversed`, a model's exact
+  time reverse.
+- With `scissors`, a degenerate block keeps its whole velocity matrix; only its diagonal was
+  kept. `cpge`, `shg`, `pockels` and `second_order_static` with scissors therefore change where
+  degenerate bands carry transitions (the Kramers pairs of a PT-symmetric antiferromagnet, for
+  example), as does `optical_conductivity` for degenerate bands at the chemical potential. Each
+  is now the same in any basis of the block.
+- `derivatives(..., position_moments=False)` and `WannierModel.derivatives` skip the second
+  position moments, which no kernel reads; `shift_current` also computes the first derivatives
+  once per k-point. Its numbers are unchanged.
+
 ## QUEER 1.8.12: Weyl models that keep their run's symmetries, band lines through the nodes
 
 **A model that keeps its run's symmetries exactly.**

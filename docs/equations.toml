@@ -744,3 +744,51 @@ canonical = "queer.physics.model_symmetry:symmetrize"
 specialized_backends = ["queer.physics.model_symmetry:fit_blocks", "queer.physics.model_symmetry:average", "queer.physics.model_symmetry:space_operations", "queer.physics.model_symmetry:shift_hops", "queer.physics.model_symmetry:exact_representation", "queer.physics.model_symmetry:symmetric_positions", "queer.compat.generator.model_symmetrization:symmetrize_model"]
 source_references = ["docs/generator_services.md#weyl-points-queer-only", "https://doi.org/10.1016/j.cpc.2021.108196", "https://doi.org/10.1007/BF02761236"]
 independent_tests = ["tests/numerical/test_model_symmetry.py::test_a_known_representation_averages_into_an_exact_symmetry", "tests/numerical/test_model_symmetry.py::test_the_fit_recovers_a_representation_hidden_by_local_rotations", "tests/numerical/test_model_symmetry.py::test_symmetrizing_keeps_exactly_the_operations_the_noise_hid", "tests/numerical/test_model_symmetry.py::test_blocks_that_nearly_compose_become_a_representation", "tests/numerical/test_model_symmetry.py::test_a_group_of_eight_averages_to_an_exact_symmetry_in_one_round", "tests/numerical/test_model_symmetry.py::test_positions_rounded_by_a_file_leave_no_floor", "tests/numerical/test_generator_model_symmetrization.py::test_the_model_keeps_the_screw_of_its_levels_exactly"]
+
+[[equations]]
+id = "response.photocurrent_shift_pair"
+expression = "S_abc(omega) = -(pi e^2/hbar)(g/V) sum_k w_k sum_(n,m) f_nm (P_abc - conj(P_acb))/(2i) [delta(omega - E_mn) + s delta(omega + E_mn)] with P_abc = r^b_mn r^c_nm;a and E_mn = E_m - E_n > 0; shift_current = Re S (s = +1), magnetic_shift_current = -Im S (s = -1)"
+input_units = "r: angstrom; r;a: angstrom^2; E, omega, eta: eV; V: angstrom^3"
+output_units = "microA/V^2; sheet values nm*microA/V^2"
+assumptions = ["Independent electrons in the model's complete basis; r;a takes the connection within degenerate blocks", "Levels within the degeneracy tolerance (auto: eta/2) form one block on their mean level, which fills or empties as one", "include_antiresonant=False keeps the resonant line alone, as shift_current does"]
+conventions = ["E(t) = E exp(-i omega t) + c.c. and electron charge -e: J_a = 2 sigma_abc Re(E_b conj(E_c)) + 2 mu_abc Im(E_b conj(E_c))", "Wang and Qian's sigma_NSC = sigma and sigma_MSC = -i mu; mu follows the derivation in their supplement, whose sign their printed Eq. 11 reverses"]
+canonical = "queer.observables.nonlinear:photocurrent"
+specialized_backends = ["queer.observables.nonlinear:photocurrent_point", "queer.observables.nonlinear:photocurrent_values", "queer.observables.nonlinear:photocurrent_settings"]
+source_references = ["docs/scientific_conventions.md#optical-and-second-order-response-conventions", "https://doi.org/10.1038/s41524-020-00462-9", "https://doi.org/10.1103/PhysRevB.61.5337", "https://doi.org/10.1103/PhysRevB.97.245143"]
+independent_tests = ["tests/numerical/test_photocurrents.py::test_the_normal_tensors_are_shift_current_and_cpge", "tests/numerical/test_photocurrents.py::test_integrands_match_a_finite_difference_projector_oracle", "tests/numerical/test_photocurrents.py::test_antiresonant_lines_keep_each_tensors_parity_in_the_photon_energy", "tests/numerical/test_photocurrents.py::test_each_tensor_is_its_unit_conversion_times_its_line_sum", "tests/numerical/test_photocurrents.py::test_time_reversal_and_inversion_images_flip_exactly_the_odd_tensors", "tests/numerical/test_photocurrents.py::test_all_four_tensors_are_invariant_under_rotations_within_degenerate_blocks", "tests/numerical/test_photocurrents.py::test_unresolved_splittings_join_their_block_continuously", "tests/numerical/test_photocurrents.py::test_binned_lines_match_the_direct_sum_to_the_bin_error", "tests/numerical/test_photocurrents.py::test_the_half_mesh_and_kmaps_come_from_the_same_pass", "tests/numerical/test_photocurrents.py::test_a_film_reports_sheet_values_independent_of_its_vacuum"]
+
+[[equations]]
+id = "response.photocurrent_injection_pair"
+expression = "K_abc(omega) = -(2 pi e^3/hbar^2)(g/V) sum_k w_k sum_(n,m) f_nm X_abc [delta(omega - E_mn) + s delta(omega + E_mn)] with X_abc = r^b_mn [r^c, v^a]_nm, v^a the band velocity matrix within degenerate blocks; magnetic_injection_current = Re of the part symmetric in b,c (s = +1), cpge = i Im of the antisymmetric part (s = -1)"
+input_units = "r: angstrom; hbar*v: eV*angstrom; E, omega, eta: eV; V: angstrom^3"
+output_units = "A/(V^2 s); sheet values nm*A/(V^2 s)"
+assumptions = ["Independent electrons in the model's complete basis; a rate, without a relaxation time", "Levels within the degeneracy tolerance (auto: eta/2) form one block on their mean level"]
+conventions = ["dJ_a/dt = L_abc Re(E_b conj(E_c)) + cpge_abc E_b conj(E_c); Wang and Qian's eta_MIC = L/2 and eta_NIC = cpge/2", "For two bands the symmetric part is g^bc Delta^a (quantum metric) and the antisymmetric part i Omega^bc Delta^a / 2, Delta^a = v^a_mm - v^a_nn"]
+canonical = "queer.observables.nonlinear:photocurrent"
+specialized_backends = ["queer.observables.nonlinear:photocurrent_point", "queer.observables.nonlinear:photocurrent_values"]
+source_references = ["docs/scientific_conventions.md#optical-and-second-order-response-conventions", "https://doi.org/10.1038/s41524-020-00462-9", "https://doi.org/10.1103/PhysRevX.10.041041", "https://arxiv.org/abs/1611.05887"]
+independent_tests = ["tests/numerical/test_photocurrents.py::test_the_normal_tensors_are_shift_current_and_cpge", "tests/numerical/test_photocurrents.py::test_integrands_match_a_finite_difference_projector_oracle", "tests/numerical/test_photocurrents.py::test_two_band_injection_integrands_are_the_metric_and_curvature_times_the_velocity_difference", "tests/numerical/test_photocurrents.py::test_weyl_injection_is_quantized_and_its_magnetic_part_cancels", "tests/numerical/test_photocurrents.py::test_each_tensor_is_its_unit_conversion_times_its_line_sum", "tests/numerical/test_photocurrents.py::test_symmetric_models_keep_only_the_allowed_tensors", "tests/numerical/test_photocurrents.py::test_registered_tiles_equal_the_direct_photocurrent", "tests/numerical/test_photocurrents.py::test_registered_grids_carry_the_half_mesh_at_every_refinement_level"]
+
+[[equations]]
+id = "symmetry.magnetic_neumann_rule"
+expression = "T = s_g R_g(x)R_g(x)R_g T for every g in G: the allowed tensors are the range of P = (1/|G|) sum_g s_g R_g(x)R_g(x)R_g times the b,c (anti)symmetrizer, s_g = -1 for magnetic_shift_current and magnetic_injection_current under an antiunitary g and +1 otherwise"
+input_units = "R: orthogonal Cartesian matrices acting on column vectors"
+output_units = "27x27 projector; residual as a fraction of its scale"
+assumptions = ["The operations generate a finite group of at most 192 elements", "As complex tensors Hermitian in b,c, the shift tensor maps to R(x)R(x)R S* and the injection tensor to -R(x)R(x)R eta* under an antiunitary operation"]
+conventions = ["Operations are (R, antiunitary) pairs; a fractional rotation W acting on rows is R = (A^-1 W A)^T", "forbidden_residual is the largest entry of T - P T over the scale and judges cpge by its imaginary part"]
+canonical = "queer.physics.tensor_symmetry:tensor_projector"
+specialized_backends = ["queer.physics.tensor_symmetry:magnetic_tensor_mask", "queer.physics.tensor_symmetry:forbidden_residual", "queer.physics.tensor_symmetry:magnetic_group", "queer.physics.tensor_symmetry:cartesian_operations", "queer.physics.model_symmetry:magnetic_operations"]
+source_references = ["docs/scientific_conventions.md#optical-and-second-order-response-conventions", "https://doi.org/10.1103/PhysRevX.11.011001"]
+independent_tests = ["tests/unit/test_tensor_symmetry.py::test_independent_components_match_the_tabulated_forms", "tests/unit/test_tensor_symmetry.py::test_the_pt_symmetric_trigonal_group_allows_magnetic_injection_and_oblique_magnetic_shift", "tests/unit/test_tensor_symmetry.py::test_in_plane_moments_allow_a_normal_incidence_magnetic_shift_current", "tests/unit/test_tensor_symmetry.py::test_fractional_rotations_become_cartesian_ones", "tests/numerical/test_photocurrents.py::test_symmetric_models_keep_only_the_allowed_tensors"]
+
+[[equations]]
+id = "symmetry.time_reversal_image"
+expression = "H'(R) = U conj(H(R)) U^dagger and r'(R) = U conj(r(R)) U^dagger for Theta = U K, U conj(U) = -1"
+input_units = "H: eV; r: angstrom"
+output_units = "H': eV; r': angstrom"
+assumptions = ["A spinor basis of functions with real spatial parts, each paired with its spin partner"]
+conventions = ["interleaved: the up and down functions of an orbital adjacent, Theta|up> = -|down> and Theta|down> = |up>", "blocked: every up function, then every down function in the same order"]
+canonical = "queer.models.transforms:time_reversed"
+specialized_backends = ["queer.models.transforms:time_reversal_matrix"]
+source_references = ["docs/native_responses.md#photocurrents-in-one-pass"]
+independent_tests = ["tests/numerical/test_photocurrents.py::test_a_time_symmetric_model_is_its_own_time_reverse", "tests/numerical/test_photocurrents.py::test_time_reversal_and_inversion_images_flip_exactly_the_odd_tensors"]

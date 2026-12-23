@@ -494,29 +494,20 @@ def _group_blocks(operations, base, vectors, matrices, at, sites):
     return blocks, worst, defect, exact
 
 
-def symmetrize(
-    translations,
-    hopping,
-    positions,
-    sites: Sequence[np.ndarray],
-    candidates: Sequence[SpaceOperation],
-    mesh: Sequence[int],
-    levels: Callable[[np.ndarray], np.ndarray],
-    judge: Callable[[np.ndarray, np.ndarray], float],
-    tolerance: float,
-    *,
-    sample: int = 48,
-    seed: int = 20261222,
-) -> Symmetrization:
-    """The table averaged over the operations the run's own levels keep.
+@dataclass
+class _Judged:
+    """The group the run's levels keep, the report so far, and what averaging reuses."""
 
-    ``positions`` are the functions' fractional positions, every function at its atom, and
-    ``sites`` the functions of each atom. ``levels`` returns sorted levels (NK, NB) of a
-    stack of H(k); ``judge(moved, own)`` how far two such sets lie apart (meV), compared with
-    ``tolerance``. ``candidates`` are unitary operations of the crystal, the identity first;
-    each is also tried with time reversal. The test points are up to ``sample`` k-points of the
-    Γ-centred ``mesh``, the run's own.
-    """
+    operations: list[SpaceOperation]
+    report: dict[str, Any]
+    base: np.ndarray
+    own_levels: np.ndarray
+    here: np.ndarray
+
+
+def _judged_operations(
+    translations, hopping, positions, sites, candidates, mesh, levels, judge, tolerance, sample, seed
+) -> _Judged:
     divisions = np.asarray(mesh, dtype=int)
     grid = np.stack(np.meshgrid(*[np.arange(n) for n in divisions], indexing="ij"), axis=-1).reshape(-1, 3)
     rng = np.random.default_rng(seed)
@@ -532,11 +523,6 @@ def symmetrize(
         "candidates": len(trials),
         "rejected": {"mesh": 0, "levels": 0, "fit": 0, "average": 0},
     }
-
-    def at(points, vectors, matrices):
-        needed, where = np.unique(np.mod(points, divisions), axis=0, return_inverse=True)
-        stack = bloch(vectors, matrices, positions, needed / divisions)[where.reshape(-1)]
-        return _unfold(stack, points, divisions, positions)
 
     stacks = [p for p in preimages if p is not None]
     pool = np.unique(np.mod(np.concatenate([base, *stacks]), divisions), axis=0)
@@ -581,9 +567,72 @@ def symmetrize(
     if not kept or not kept[0].is_identity:
         raise ValueError("the identity failed its own test: the levels or the sites are inconsistent")
     chosen = largest_group(kept)
-    operations = [kept[n] for n in chosen]
     report["operations"] = [judged[n] for n in chosen]
     report["kept_outside_group"] = len(kept) - len(chosen)
+    return _Judged([kept[n] for n in chosen], report, base, own_levels, here)
+
+
+def magnetic_operations(
+    translations,
+    hopping,
+    positions,
+    sites: Sequence[np.ndarray],
+    candidates: Sequence[SpaceOperation],
+    mesh: Sequence[int],
+    levels: Callable[[np.ndarray], np.ndarray],
+    judge: Callable[[np.ndarray, np.ndarray], float],
+    tolerance: float,
+    *,
+    sample: int = 48,
+    seed: int = 20261222,
+) -> tuple[list[SpaceOperation], dict[str, Any]]:
+    """The group :func:`symmetrize` averages over, and its report, without averaging.
+
+    The operations, unitary or antiunitary, that the run's own levels keep (the arguments as
+    :func:`symmetrize`'s): the magnetic group the model's response tensors obey.
+    """
+    judged = _judged_operations(
+        translations, hopping, positions, sites, candidates, mesh, levels, judge, tolerance, sample, seed
+    )
+    return judged.operations, judged.report
+
+
+def symmetrize(
+    translations,
+    hopping,
+    positions,
+    sites: Sequence[np.ndarray],
+    candidates: Sequence[SpaceOperation],
+    mesh: Sequence[int],
+    levels: Callable[[np.ndarray], np.ndarray],
+    judge: Callable[[np.ndarray, np.ndarray], float],
+    tolerance: float,
+    *,
+    sample: int = 48,
+    seed: int = 20261222,
+) -> Symmetrization:
+    """The table averaged over the operations the run's own levels keep.
+
+    ``positions`` are the functions' fractional positions, every function at its atom, and
+    ``sites`` the functions of each atom. ``levels`` returns sorted levels (NK, NB) of a
+    stack of H(k); ``judge(moved, own)`` how far two such sets lie apart (meV), compared with
+    ``tolerance``. ``candidates`` are unitary operations of the crystal, the identity first;
+    each is also tried with time reversal. The test points are up to ``sample`` k-points of the
+    Γ-centred ``mesh``, the run's own.
+    """
+    judged = _judged_operations(
+        translations, hopping, positions, sites, candidates, mesh, levels, judge, tolerance, sample, seed
+    )
+    operations, report = judged.operations, judged.report
+    base, own_levels, here = judged.base, judged.own_levels, judged.here
+    divisions = np.asarray(mesh, dtype=int)
+
+    def at(points, vectors, matrices):
+        # Reads ``positions`` when called: after the group average below, the averaged ones.
+        needed, where = np.unique(np.mod(points, divisions), axis=0, return_inverse=True)
+        stack = bloch(vectors, matrices, positions, needed / divisions)[where.reshape(-1)]
+        return _unfold(stack, points, divisions, positions)
+
     vectors, matrices = np.asarray(translations, dtype=np.int64), np.asarray(hopping, dtype=complex)
     if len(operations) == 1:
         report.update(

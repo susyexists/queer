@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 
 import numpy as np
 from scipy.linalg import eigh
@@ -13,6 +15,25 @@ from ..physics.geometry import band_geometry_from_operators, projected_basis_cur
 from .contracts import EigenstateBatch
 
 _POINT_EXECUTION = ContextVar("queer_observable_point_execution", default=None)
+
+
+def _accepts_keyword(method, keyword):
+    try:
+        return keyword in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@lru_cache(maxsize=None)
+def _class_skips_position_moments(model_type):
+    return _accepts_keyword(getattr(model_type, "derivatives", None), "position_moments")
+
+
+def _skips_position_moments(model):
+    """Whether ``model.derivatives`` takes ``position_moments`` (an instance override is checked itself)."""
+    if "derivatives" in getattr(model, "__dict__", {}):
+        return _accepts_keyword(model.derivatives, "position_moments")
+    return _class_skips_position_moments(type(model))
 
 
 @contextmanager
@@ -91,11 +112,17 @@ def basis_overlap(model, k, kprime):
     return np.eye(model.nbnd, dtype=complex)
 
 
-def derivatives(model, k, order=1):
-    """Cartesian derivatives, using analytic Fourier moments for Wannier models."""
+def derivatives(model, k, order=1, *, position_moments=True):
+    """Cartesian derivatives, using analytic Fourier moments for Wannier models.
+
+    ``position_moments=False`` lets a model that supports it skip the second position moments,
+    which no geometry kernel reads; models without the option return them as before.
+    """
     if order not in (1, 2):
         raise ValueError("derivative order must be one or two")
     if hasattr(model, "derivatives"):
+        if not position_moments and _skips_position_moments(model):
+            return model.derivatives(k, order=order, position_moments=False)
         return model.derivatives(k, order=order)
     if not hasattr(model, "hopping_matrices"):
         raise ValueError("model must provide Cartesian matrix derivatives")
@@ -136,11 +163,15 @@ def spin_degeneracy(model):
     return int(getattr(model, "spin_degeneracy", 1))
 
 
-def band_geometry(model, k, degeneracy_tol=None):
-    """Evaluate the full retained-basis covariant geometry at fractional k."""
+def band_geometry(model, k, degeneracy_tol=None, *, first=None):
+    """Evaluate the full retained-basis covariant geometry at fractional k.
+
+    ``first`` passes the point's first derivatives when the caller already holds them.
+    """
     tolerance = degeneracy_tolerance(model, degeneracy_tol)
     solution = states(model, np.asarray(k)[None, :])
-    return band_geometry_from_operators(solution, derivatives(model, k), position_matrix(model, k), tolerance)
+    first = derivatives(model, k) if first is None else first
+    return band_geometry_from_operators(solution, first, position_matrix(model, k), tolerance)
 
 
 def basis_curvature(model, k, data=None):
