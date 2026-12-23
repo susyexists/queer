@@ -357,17 +357,7 @@ class WannierStepContext:
         self.folded_axes = [axis for axis in range(3) if axis not in self.periodic]
         self.table_R, self.table_H = fold_vacuum_axes(translations, hopping, self.periodic)
         del translations, hopping
-        self.model = WannierModel.from_table(
-            self.table_R,
-            self.table_H,
-            lattice=self.lattice,
-            centres=self.image_positions,
-            fermi_energy=self.fermi,
-            hermitize="average",
-            imag_onsite_tol=ONSITE_IMAG_TOL_EV,
-            min_hopping_norm=self.params.get("min_hopping_norm"),
-            max_distance=self.params.get("max_distance"),
-        )
+        self.rebuild_model()
         cutoffs = dict(self.model.metadata["cutoffs"])
         spinors = self.win.spinors
         self.spinors = bool(spinors if spinors is not None else self.params.get("spinors"))
@@ -408,6 +398,20 @@ class WannierStepContext:
             f"model: N={self.n_orb}, periodic {self.periodic}, spinors={self.spinors}, "
             f"E_F={self.fermi:.4f} eV ({self.params.get('fermi_source')}), "
             f"WS={report.get('mode')} ({time.time() - started:.1f}s)"
+        )
+
+    def rebuild_model(self) -> None:
+        """The averaged Hermitian model of ``table_R``/``table_H``, with the step's cutoffs."""
+        self.model = WannierModel.from_table(
+            self.table_R,
+            self.table_H,
+            lattice=self.lattice,
+            centres=self.image_positions,
+            fermi_energy=self.fermi,
+            hermitize="average",
+            imag_onsite_tol=ONSITE_IMAG_TOL_EV,
+            min_hopping_norm=self.params.get("min_hopping_norm"),
+            max_distance=self.params.get("max_distance"),
         )
 
     def _with_full_digits(self, raw: WannierData) -> tuple[WannierData, str]:
@@ -693,10 +697,10 @@ class WannierStepContext:
                 )
         out["hermiticity_error"] = table_hermiticity(self.table_R, self.table_H)[0]
         out["localization"] = self._localization()
-        out["symmetry"] = self._symmetry()
+        out["symmetry"] = self.model_symmetry()
         self.results["validation"] = out
 
-    def _symmetry(self) -> dict[str, Any] | None:
+    def model_symmetry(self) -> dict[str, Any] | None:
         """How far the model breaks, between the k-points of its run, the symmetries of the run's own levels."""
         if not self.win.mp_grid or not len(self.atoms):
             return None

@@ -167,6 +167,8 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "weyl_max_seeds": 4000,
         "weyl_chirality_radius_invA": 0.02,
         "weyl_energy_window_eV": None,
+        # Off: the model as the Wannier run wrote it. On, it keeps its run's symmetries exactly.
+        "symmetrize_model": False,
         # The anomalous Hall conductivity (QUEER_WANNIER_AHC only).
         "ahc_energy_range_eV": (-0.5, 0.5),
         "ahc_energy_step_meV": 10.0,
@@ -305,6 +307,7 @@ WEYL_KEYS = (
     "weyl_max_seeds",
     "weyl_chirality_radius_invA",
     "weyl_energy_window_eV",
+    "symmetrize_model",
 )
 AHC_KEYS = (
     "ahc_energy_range_eV",
@@ -421,6 +424,7 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
                 "unit": "1/Angstrom",
             },
             "weyl_energy_window_eV": {"kind": "float_vector", "shape": 2, "ordered": True, "unit": "eV"},
+            "symmetrize_model": {"kind": "boolean"},
         },
         STEP_WANNIER_AHC: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},

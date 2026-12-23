@@ -1,5 +1,15 @@
 # Migration notes
 
+## Unreleased: a model that keeps its run's symmetries exactly
+
+- `QUEER_WEYL` gains `symmetrize_model` (default off). It averages the hop table over the
+  operations the Wannier run's own levels keep, each acting through a representation fitted to
+  the model, so that a node a symmetry pins stays where the symmetry puts it. The `weyl` results
+  are unchanged when it is off.
+- New `queer.physics.model_symmetry`: `space_operations`, `fit_blocks`, `average`,
+  `exact_representation`, `multiplication`, `symmetric_positions`, `symmetrize` and their helpers.
+- New warning code `model_not_symmetrized`.
+
 ## Unreleased: band lines through the Weyl nodes
 
 - `Out/weyl_nodes.json` of `QUEER_WEYL` gains `cuts`: for one node of each family (orbit of counted

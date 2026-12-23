@@ -732,3 +732,15 @@ canonical = "queer.physics.nodes:lattice_point_group"
 specialized_backends = ["queer.physics.nodes:fractional_action"]
 source_references = ["docs/scientific_conventions.md#electronic-surface-unfolding-and-transport-observables"]
 independent_tests = ["tests/numerical/test_weyl_points.py::test_lattice_point_groups", "tests/numerical/test_weyl_points.py::test_time_reversal_pairs_share_chirality_and_close_their_orbits"]
+
+[[equations]]
+id = "symmetry.fitted_group_average"
+expression = "H_(pi a, pi b)(R W + L_b - L_a) = B_a X_ab(R) B_b^dagger with X = H (unitary) or H* (antiunitary); B = argmin sum_k |B X(g^-1 k) - H(k) B|^2 over block-unitary B (polar factor of the smallest eigenvector of the normal matrix); the fitted B made a projective representation by Kazhdan averaging, B_g <- polar((1/|G|) sum_h B_gh B_h^-1 B_g^-1 / phase) B_g; H_sym = (1/|G|) sum_(g in G) T_g(H), refitted and repeated until every residual is below 1e-10"
+input_units = "H: eV; R: lattice vectors; k: fractional, on the Wannier run's own mesh"
+output_units = "H_sym: eV"
+assumptions = ["Every Wannier function belongs to one atom, and an operation maps the functions of an atom onto those of its image", "An operation g is kept when the levels of (H + T_g H)/2 on the run's own k-points lie within 0.5 meV (rms) of those of H", "The fits use the atom positions averaged over the kept group, x_b = (1/|G|) sum_g (x_(pi_g^-1 b) W_g + t_g - L_g)"]
+conventions = ["x' = x W + t on fractional rows; atom a lands on pi(a) in the cell L_a", "H(k) carries the phases of the atoms' positions, so H(k + G) = L* H(k) L with L = diag exp(2 pi i G.x)"]
+canonical = "queer.physics.model_symmetry:symmetrize"
+specialized_backends = ["queer.physics.model_symmetry:fit_blocks", "queer.physics.model_symmetry:average", "queer.physics.model_symmetry:space_operations", "queer.physics.model_symmetry:shift_hops", "queer.physics.model_symmetry:exact_representation", "queer.physics.model_symmetry:symmetric_positions", "queer.compat.generator.model_symmetrization:symmetrize_model"]
+source_references = ["docs/generator_services.md#weyl-points-queer-only", "https://doi.org/10.1016/j.cpc.2021.108196", "https://doi.org/10.1007/BF02761236"]
+independent_tests = ["tests/numerical/test_model_symmetry.py::test_a_known_representation_averages_into_an_exact_symmetry", "tests/numerical/test_model_symmetry.py::test_the_fit_recovers_a_representation_hidden_by_local_rotations", "tests/numerical/test_model_symmetry.py::test_symmetrizing_keeps_exactly_the_operations_the_noise_hid", "tests/numerical/test_model_symmetry.py::test_blocks_that_nearly_compose_become_a_representation", "tests/numerical/test_model_symmetry.py::test_a_group_of_eight_averages_to_an_exact_symmetry_in_one_round", "tests/numerical/test_model_symmetry.py::test_positions_rounded_by_a_file_leave_no_floor", "tests/numerical/test_generator_model_symmetrization.py::test_the_model_keeps_the_screw_of_its_levels_exactly"]
