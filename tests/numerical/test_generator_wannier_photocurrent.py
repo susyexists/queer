@@ -31,7 +31,7 @@ BASE = {
     "photocurrent_energy_range_eV": [0.0, 4.0],
     "photocurrent_energy_step_meV": 100.0,
     "photocurrent_broadening_meV": 200.0,
-    "photocurrent_mesh_spacing_invA": 1.2,
+    "photocurrent_mesh_spacing_invA": 1.0,
     "photocurrent_max_refinements": 1,
 }
 OMEGA = 0.1 * np.arange(41)
