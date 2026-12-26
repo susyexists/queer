@@ -666,7 +666,8 @@ def map_components(
 ) -> dict[str, int]:
     """Per tensor, the in-plane component that carries the largest current at the mapped energies.
 
-    One that symmetry forbids can have the largest values in k, which cancel over the zone.
+    One that symmetry forbids can have the largest values in k, which cancel over the zone. Of those
+    symmetry makes equal, the figure draws the one along a single axis, else the first.
     """
     chosen = {}
     for name, names in components.items():
@@ -674,7 +675,8 @@ def map_components(
         if allowed is not None:
             carried = np.where([text in allowed[name] for text in names], carried, 0.0)
         if carried.max(initial=0.0) > 0:
-            chosen[name] = int(carried.argmax())
+            equal = np.flatnonzero(carried >= 0.95 * carried.max()).tolist()
+            chosen[name] = min(equal, key=lambda index: (len(set(names[index])), index))
     return chosen
 
 

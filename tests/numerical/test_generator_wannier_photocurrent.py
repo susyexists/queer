@@ -264,6 +264,10 @@ def test_the_map_figure_draws_the_component_that_carries_the_current():
     assert map_components(data, components, None) == {"shift": 1}
     assert map_components(data, components, {"shift": ["xxx"], "injection": []}) == {}
     assert map_components(data, components, {"shift": ["xxz", "yyy"], "injection": []}) == {"shift": 1}
+    # Equal by symmetry up to rounding: the component along one axis, whichever is larger.
+    equal = {"shift": np.ones((4, 4, 1, 3)) * [1, -1.001, 0.999]}
+    assert map_components(equal, {"shift": ["xxy", "yxx", "yyy"]}, None) == {"shift": 2}
+    assert map_components(equal, {"shift": ["xxy", "yxx", "xyx"]}, None) == {"shift": 0}
 
 
 def test_a_field_that_closes_the_gap_keeps_the_electrons(tmp_path):
