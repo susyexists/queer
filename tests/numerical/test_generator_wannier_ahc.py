@@ -116,6 +116,8 @@ def test_the_position_matrices_of_the_run_enter_the_curvature(tmp_path):
     assert code == EXIT_OK, document.get("error")
     block = document["ahc"]
     assert block["position"]["mode"] == "full" and document["integration"]["mesh"] == [16, 16, 16]
+    assert document["approximation"] == document["model"]["approximation"]
+    assert document["approximation"].startswith("Full position matrices")
     assert 0 < block["position"]["checks"]["antihermitian_max_A"] < 0.01
     symmetric, _ = hermitian_part(job.translations, raw)
     exact = WannierModel(job.translations, job.raw, lattice=job.lattice, centres=centres, position=symmetric)
@@ -126,6 +128,7 @@ def test_the_position_matrices_of_the_run_enter_the_curvature(tmp_path):
     assert_allclose(got, reference, rtol=1e-7, atol=1e-9 * np.abs(reference).max())
     _, centred = run_step(tmp_path, position_operator="diagonal", **settings)
     assert centred["ahc"]["position"]["mode"] == "diagonal"
+    assert "diagonal position" in centred["approximation"]
     assert np.abs(np.asarray(centred["ahc"]["sigma_S_cm"]["xy"]) - got[:, 2]).max() > 1e-3 * np.abs(got).max()
 
 

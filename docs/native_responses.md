@@ -53,6 +53,47 @@ Sipe--Shkrebtii tensor in microA/V². Sternheimer here still diagonalizes the
 finite model and uses its full retained basis; it is not a solver for external
 plane-wave states or omitted high-energy bands.
 
+## Photocurrents in one pass
+
+`photocurrent(model, omega, ...)` returns `shift_current`, `magnetic_shift_current`,
+`cpge` with `helicity_rate`, and `magnetic_injection_current` from one pass over the
+k-points; [the conventions](scientific_conventions.md#optical-and-second-order-response-conventions)
+give their fields and units. It takes the selections, scissors and methods of
+`shift_current` with Lorentzian or Gaussian lines, and:
+
+- `degeneracy_tol="auto"` takes eta/2: levels within it form one block on their mean
+  level. `max_block_splitting` (eV, per k-point) is the widest spread it joined.
+  With `scissors` and a chemical potential, a block the chemical potential would
+  split moves by its mean level, so it stays one block.
+- `include_antiresonant` (default true) adds each line's `delta(omega+E)`.
+- `accumulation="binned"` shares each line between the two transition-energy bins of
+  `bin_width` around it (default eta/10), keeping its mean energy, and broadens the
+  histogram once after the k-sum. A Lorentzian peak moves by at most
+  `(bin_width/eta)²/4` of its height. Lines above `transition_cutoff` (default the
+  largest photon energy of the spectrum and the k-maps plus 100 eta, or 8 eta for a
+  Gaussian) are left out of both.
+- On an even Gamma-origin grid the half mesh is summed in the same pass into
+  `<tensor>_coarse`; how far a tensor lies from it measures mesh convergence.
+  Explicit kpoints that are `convergence_grid`, or a tile of it, with uniform
+  weights give the same. A registered grid run passes each refinement level's grid
+  to its tiles, so `convergence_grid` goes with explicit kpoints only. The coarse
+  arrays estimate an error, so adaptive convergence does not test them.
+- `sheet_axis`, the lattice axis across a film's vacuum, adds `sheet_<tensor>`: the
+  value times the cell volume over the in-plane area, in nm times its unit. Light
+  components along the normal use the model's position matrices across the vacuum,
+  an approximation.
+- `kmap_omegas` with `kmap_components`, such as
+  `{"magnetic_injection_current": ["xxx"]}`, record each k-point's contribution at
+  those photon energies; their weighted mean is the tensor.
+
+`queer.physics.tensor_symmetry.magnetic_tensor_mask(operations, kind)` gives the
+components a magnetic point group allows, and `forbidden_residual` how far a computed
+tensor lies outside them. `queer.physics.model_symmetry.magnetic_operations` finds the
+operations, unitary or antiunitary, that a fitted model keeps.
+`queer.models.transforms.time_reversed(model, spin_layout)` is a model's exact time
+reverse: a magnetic order becomes the reversed one, which flips the magnetic pair and
+keeps the normal one.
+
 ## Smearing and local quadrature
 
 Lorentzian `eta` is a half-width; Gaussian `eta` is a standard deviation, both

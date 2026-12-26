@@ -773,13 +773,18 @@ class WannierModel:
             result[:, np.arange(self.nbnd), np.arange(self.nbnd)] = self.centres.T
         return result
 
-    def derivatives(self, k, order=1):
-        """Cartesian Fourier moments, following the native ``H,S,r`` schema."""
+    def derivatives(self, k, order=1, *, position_moments=True):
+        """Cartesian Fourier moments, following the native ``H,S,r`` schema.
+
+        ``position_moments=False`` returns zero second position moments without summing them:
+        the connection gradients read only the first ones.
+        """
         if order not in (1, 2):
             raise ValueError("derivative order must be one or two")
         point = self._point(k)
         if self.lattice is None:
             raise ValueError("Cartesian derivatives require lattice/reciprocal vectors")
+        skip = order == 2 and not position_moments
         if self._line_context is not None:
             axes = [(a,) for a in range(3)] if order == 1 else [(a, b) for a in range(3) for b in range(3)]
             shape = (3,) * order + (self.nbnd, self.nbnd)
@@ -790,7 +795,7 @@ class WannierModel:
                 ]
             ).reshape(shape)
             r = np.zeros((3,) * (order + 1) + (self.nbnd, self.nbnd), complex)
-            if self.position_matrices is not None:
+            if self.position_matrices is not None and not skip:
                 for moments in axes:
                     for position_axis in range(3):
                         r[moments + (position_axis,)] = self._fourier_values(
@@ -815,7 +820,7 @@ class WannierModel:
             h = -np.einsum("r,ra,rb,rij->abij", phase, vectors, vectors, self.hopping_matrices)
             r = (
                 np.zeros((3, 3, 3, self.nbnd, self.nbnd), complex)
-                if self.position_matrices is None
+                if self.position_matrices is None or skip
                 else -np.einsum("r,ra,rb,rijc->abcij", phase, vectors, vectors, self.position_matrices)
             )
         if not np.isfinite(h).all() or not np.isfinite(r).all():

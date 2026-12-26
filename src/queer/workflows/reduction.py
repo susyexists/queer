@@ -19,10 +19,15 @@ class ReductionSpec:
         return tuple(key for key, operation in self.arrays.items() if operation in {"sum", "derived"})
 
 
-def _spec(*, summed=(), sampled=(), invariant=(), derived=(), finalizer=None, metadata=()):
+_PHOTOCURRENT_TENSORS = ("shift_current", "magnetic_shift_current", "cpge", "magnetic_injection_current")
+
+
+def _spec(*, summed=(), estimates=(), sampled=(), invariant=(), derived=(), finalizer=None, metadata=()):
+    # An estimate sums like the result but measures its error, so a convergence test leaves it out.
     return ReductionSpec(
         {
             **dict.fromkeys(summed, "sum"),
+            **dict.fromkeys(estimates, "estimate"),
             **dict.fromkeys(sampled, "concat"),
             **dict.fromkeys(invariant, "invariant"),
             **dict.fromkeys(derived, "derived"),
@@ -68,6 +73,16 @@ REDUCTIONS = {
     "shg": _spec(summed=("shg",), invariant=("omega",)),
     "shift_current": _spec(summed=("shift_current",), invariant=("omega",)),
     "cpge": _spec(summed=("cpge", "helicity_rate", "steady_cpge"), invariant=("omega",)),
+    "photocurrent": _spec(
+        summed=(
+            *_PHOTOCURRENT_TENSORS,
+            "helicity_rate",
+            *(f"sheet_{name}" for name in _PHOTOCURRENT_TENSORS),
+        ),
+        estimates=tuple(f"{name}_coarse" for name in _PHOTOCURRENT_TENSORS),
+        sampled=("kmap_kpoints", "max_block_splitting", *(f"kmap_{name}" for name in _PHOTOCURRENT_TENSORS)),
+        invariant=("omega", "kmap_omega"),
+    ),
     "pockels": _spec(
         summed=("chi2", "dielectric"), invariant=("omega",), derived=("pockels",), finalizer="pockels"
     ),
@@ -167,7 +182,7 @@ def reduce_cases(store, cases, name, spec=None):
         records.append(metadata)
         for key, value in arrays.items():
             operation = spec.arrays[key]
-            if operation not in {"concat", "sum", "invariant", "derived"}:
+            if operation not in {"concat", "sum", "estimate", "invariant", "derived"}:
                 raise ValueError(f"Unknown reduction operation for {key}: {operation}")
             reference = reference_arrays[key]
             if value.dtype != reference.dtype:
@@ -182,7 +197,7 @@ def reduce_cases(store, cases, name, spec=None):
                 ):
                     raise ValueError(f"Incompatible {name} sampled shape: {key}")
                 concatenated.setdefault(key, []).append(value)
-            elif operation == "sum":
+            elif operation in {"sum", "estimate"}:
                 if value.shape != reference.shape:
                     raise ValueError(f"Incompatible {name} additive shape: {key}")
                 result[key] = result.get(key, 0) + value * metadata["quadrature_weight"]

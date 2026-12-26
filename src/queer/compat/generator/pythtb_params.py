@@ -13,8 +13,8 @@ QUEER step names are ``QUEER_BANDS``, ``QUEER_TOPOLOGY``, ``QUEER_BERRY``,
 ``QUEER_SLAB`` and ``QUEER_QGEOM``. The ``PYTHTB_*`` names of the counterparts are
 accepted as aliases, so a saved PythTB parameter file replays unchanged.
 
-QUEER's own steps, ``QUEER_LZ_HALL``, ``QUEER_WEYL`` and ``QUEER_WANNIER_AHC``, have no PythTB
-counterpart; their run controls are :data:`QUEER_PARAM_KEYS`. ``hall_metric_dipole``
+QUEER's own steps, ``QUEER_LZ_HALL``, ``QUEER_WEYL``, ``QUEER_WANNIER_AHC`` and
+``QUEER_WANNIER_PHOTOCURRENT``, have no PythTB counterpart; their run controls are :data:`QUEER_PARAM_KEYS`. ``hall_metric_dipole``
 (default false) adds the metric-dipole readouts to ``QUEER_LZ_HALL``.
 
 ``QUEER_QGEOM`` also accepts the driver's API-only quantum-geometry keys
@@ -48,7 +48,8 @@ COUNTERPARTS: Mapping[str, str] = MappingProxyType(
 STEP_LZ_HALL = "QUEER_LZ_HALL"
 STEP_WEYL = "QUEER_WEYL"
 STEP_WANNIER_AHC = "QUEER_WANNIER_AHC"
-QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL, STEP_WEYL, STEP_WANNIER_AHC)
+STEP_WANNIER_PHOTOCURRENT = "QUEER_WANNIER_PHOTOCURRENT"
+QUEER_ONLY_STEPS: tuple[str, ...] = (STEP_LZ_HALL, STEP_WEYL, STEP_WANNIER_AHC, STEP_WANNIER_PHOTOCURRENT)
 ALL_STEPS: tuple[str, ...] = STEP_TYPES + QUEER_ONLY_STEPS
 ALIASES: Mapping[str, str] = MappingProxyType({value: key for key, value in COUNTERPARTS.items()})
 
@@ -184,6 +185,18 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "ahc_tolerance_e2_h": 0.01,
         "ahc_tolerance_rel": 0.01,
         "ahc_temperature_K": 0.0,
+        # The shift and injection currents (QUEER_WANNIER_PHOTOCURRENT only).
+        "photocurrent_energy_range_eV": (0.0, 2.0),
+        "photocurrent_energy_step_meV": 2.0,
+        "photocurrent_broadening_meV": 10.0,
+        # None: half the broadening. Levels it cannot resolve are one block.
+        "photocurrent_degeneracy_tol_meV": None,
+        "photocurrent_mesh_spacing_invA": 0.06,
+        "photocurrent_max_refinements": 4,
+        "photocurrent_tolerance_rel": 0.02,
+        "photocurrent_film_field_mV_A": 0.0,
+        # None: no k-resolved maps.
+        "photocurrent_map_energies_eV": None,
     }
 )
 
@@ -255,6 +268,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         STEP_LZ_HALL: _OCCUPATION_KEYS,
         STEP_WEYL: ("occupied_bands",),
         STEP_WANNIER_AHC: ("position_operator",),
+        STEP_WANNIER_PHOTOCURRENT: (*_OCCUPATION_KEYS, "occupation", "position_operator"),
         STEP_QGEOM: (
             "position_operator",
             "occupied_bands",
@@ -329,12 +343,24 @@ AHC_KEYS = (
     "ahc_tolerance_rel",
     "ahc_temperature_K",
 )
+PHOTOCURRENT_KEYS = (
+    "photocurrent_energy_range_eV",
+    "photocurrent_energy_step_meV",
+    "photocurrent_broadening_meV",
+    "photocurrent_degeneracy_tol_meV",
+    "photocurrent_mesh_spacing_invA",
+    "photocurrent_max_refinements",
+    "photocurrent_tolerance_rel",
+    "photocurrent_film_field_mV_A",
+    "photocurrent_map_energies_eV",
+)
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         STEP_QGEOM: ("qgeom_time_stop", "qgeom_replay_vertices"),
         STEP_LZ_HALL: LZ_HALL_KEYS,
         STEP_WEYL: WEYL_KEYS,
         STEP_WANNIER_AHC: AHC_KEYS,
+        STEP_WANNIER_PHOTOCURRENT: PHOTOCURRENT_KEYS,
     }
 )
 
@@ -450,6 +476,42 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "ahc_tolerance_e2_h": {"kind": "number", "min_exclusive": 0, "unit": "e^2/h"},
             "ahc_tolerance_rel": {"kind": "number", "min": 0, "max": 1},
             "ahc_temperature_K": {"kind": "number", "min": 0, "unit": "K"},
+        },
+        STEP_WANNIER_PHOTOCURRENT: {
+            **_OCCUPATION_FIELDS,
+            "occupation": {"kind": "select", "options": ("auto", "bands", "fermi")},
+            "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},
+            "photocurrent_energy_range_eV": {
+                "kind": "float_vector",
+                "shape": 2,
+                "ordered": True,
+                "min": 0,
+                "unit": "eV",
+            },
+            "photocurrent_energy_step_meV": {"kind": "number", "min_exclusive": 0, "unit": "meV"},
+            "photocurrent_broadening_meV": {"kind": "number", "min": 0.1, "max": 500, "unit": "meV"},
+            "photocurrent_degeneracy_tol_meV": {"kind": "number", "min_exclusive": 0, "unit": "meV"},
+            "photocurrent_mesh_spacing_invA": {
+                "kind": "number",
+                "min": 0.001,
+                "max": 1.0,
+                "unit": "1/Angstrom",
+            },
+            "photocurrent_max_refinements": {"kind": "integer", "min": 1, "max": 8},
+            "photocurrent_tolerance_rel": {"kind": "number", "min": 0, "max": 1},
+            "photocurrent_film_field_mV_A": {
+                "kind": "number",
+                "min": -200,
+                "max": 200,
+                "unit": "mV/Angstrom",
+            },
+            "photocurrent_map_energies_eV": {
+                "kind": "float_vector",
+                "shape": 2,
+                "ordered": True,
+                "min": 0,
+                "unit": "eV",
+            },
         },
         STEP_QGEOM: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},

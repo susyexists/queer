@@ -74,6 +74,22 @@ def _run_tasks(function, tasks, options):
         return list(session.parallel()(delayed(function)(*task) for task in tasks))
 
 
+def _iterate_tasks(function, tasks, options):
+    """``function(*task)`` of every task, yielded in order: a caller that reduces as it goes holds
+    at most the executor's dispatched results, never the whole list."""
+    from threadpoolctl import threadpool_limits
+
+    if options.workers == 1:
+        with threadpool_limits(limits=options.native_threads):
+            for task in tasks:
+                yield function(*task)
+        return
+    from joblib import delayed
+
+    with execution_session(options) as session:
+        yield from session.parallel()(delayed(function)(*task) for task in tasks)
+
+
 def _evaluate_points(function, points, execution):
     with point_execution(execution):
         return [function(point) for point in points]

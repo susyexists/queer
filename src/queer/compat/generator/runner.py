@@ -56,6 +56,7 @@ from .pythtb_params import (
     STEP_SLAB,
     STEP_TOPOLOGY,
     STEP_WANNIER_AHC,
+    STEP_WANNIER_PHOTOCURRENT,
     STEP_WEYL,
     WannierStepParameters,
 )
@@ -74,6 +75,7 @@ from .results import (
 from .slab import run_slab
 from .topology import run_topology
 from .wannier_hall import run_wannier_ahc
+from .wannier_photocurrent import run_wannier_photocurrent
 from .wannier_steps import WannierStepContext, model_stage
 from .weyl import run_weyl
 
@@ -87,6 +89,7 @@ STEP_RUNNERS: Mapping[str, Callable[[WannierStepContext], None]] = MappingProxyT
         STEP_LZ_HALL: run_lz_hall,
         STEP_WEYL: run_weyl,
         STEP_WANNIER_AHC: run_wannier_ahc,
+        STEP_WANNIER_PHOTOCURRENT: run_wannier_photocurrent,
     }
 )
 USAGE = (

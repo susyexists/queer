@@ -1,5 +1,35 @@
 # Migration notes
 
+## Unreleased: normal and magnetic photocurrents in one pass
+
+- New `queer.observables.photocurrent`, also a registered workflow: the shift current, the
+  magnetic shift current (circular light, time-odd), the circular injection current and the
+  magnetic injection current (linear light, time-odd) from one pass over the k-points. Its
+  `shift_current` and `cpge` without the antiresonant line are those of `shift_current` and
+  `cpge`. It adds `degeneracy_tol="auto"`, binned accumulation, the half-mesh estimate of
+  every tensor, sheet values for films and per-k-point maps.
+- New `queer.physics.tensor_symmetry`: the components a magnetic point group allows each
+  tensor, and how far a computed one lies outside them. New
+  `queer.physics.model_symmetry.magnetic_operations`: the group `symmetrize` would average
+  over, without averaging.
+- New `queer.models.transforms`: `time_reversal_matrix` and `time_reversed`, a model's exact
+  time reverse.
+- New Generator step `QUEER_WANNIER_PHOTOCURRENT`: the four photocurrents of a Wannier model on
+  nested meshes refined until they settle, with sheet values, a field inside the film and
+  k-resolved maps for layers, and the components the magnetic group of the run's own levels
+  allows ([generator_services.md](generator_services.md)).
+- `QUEER_WANNIER_AHC` run with the position matrices now says so in the `approximation` of
+  `queer_results.json`; it named the diagonal approximation there, while `model.approximation`
+  was right. Its numbers are unchanged.
+- With `scissors`, a degenerate block keeps its whole velocity matrix; only its diagonal was
+  kept. `cpge`, `shg`, `pockels` and `second_order_static` with scissors therefore change where
+  degenerate bands carry transitions (the Kramers pairs of a PT-symmetric antiferromagnet, for
+  example), as does `optical_conductivity` for degenerate bands at the chemical potential. Each
+  is now the same in any basis of the block.
+- `derivatives(..., position_moments=False)` and `WannierModel.derivatives` skip the second
+  position moments, which no kernel reads; `shift_current` also computes the first derivatives
+  once per k-point. Its numbers are unchanged.
+
 ## QUEER 1.8.13: Fermi arcs beside the Weyl nodes
 
 - `QUEER_WEYL` gains `weyl_arc_surface` (Miller indices of the model's own reciprocal basis; off

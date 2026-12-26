@@ -89,17 +89,28 @@ def _occupied_manifold(data, occupied_bands, mu):
     return mask
 
 
-def _scissor_geometry(data, mu, scissors, occupied_bands=None):
+def _scissor_geometry(data, mu, scissors, occupied_bands=None, conduction=None):
+    """Shift the conduction bands (``conduction``, else those at or above ``mu`` or past the count)."""
     if not scissors:
         return data
     result = dict(data)
     original = data["energies"]
-    conduction = original >= mu if occupied_bands is None else ~_occupied_manifold(data, occupied_bands, mu)
+    if conduction is None:
+        conduction = (
+            original >= mu if occupied_bands is None else ~_occupied_manifold(data, occupied_bands, mu)
+        )
     shifted = original + scissors * conduction
     gap = shifted[:, None] - shifted[None, :]
     velocity = 1j * gap[None] * data["connections"]
-    diagonal = np.arange(len(original))
-    velocity[:, diagonal, diagonal] = data["velocities"][:, diagonal, diagonal]
+    # A degenerate block keeps its whole velocity matrix: i*gap*r vanishes there and would drop
+    # the off-diagonal coherences that injection currents trace over.
+    block = (
+        (np.abs(original[:, None] - original[None, :]) <= data["degeneracy_tol"])
+        & (data["band_channels"][:, None] == data["band_channels"][None, :])
+        & (conduction[:, None] == conduction[None, :])
+    )
+    block[np.diag_indices(len(original))] = True
+    velocity[:, block] = data["velocities"][:, block]
     result["energies"] = shifted
     result["velocities"] = velocity
     return result
