@@ -94,6 +94,11 @@ CONVENTION = (
     "E(t) = E exp(-i omega t) + c.c., carrier charge -e, b and c summed over: J^a (dJ^a/dt for the injection "
     "currents) = 2 chi^abc Re(E^b E^c*) for linear light, 2 chi^abc Im(E^b E^c*) for circular light"
 )
+FULL_NOTE = (
+    "independent electrons, with the position matrices of the WANNIER run (wannier90_tb.dat): complete to "
+    "their finite-difference accuracy"
+)
+FILM_NOTE = "; across the layer the Wannier centres alone, so light polarised along its normal is approximate"
 # What each tensor is called, the light that drives it, its library tensor and the factor to it.
 TENSORS: MappingProxyType[str, dict[str, Any]] = MappingProxyType(
     {
@@ -486,6 +491,10 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             "the values are those of one spin channel",
         )
     model, position = step_model(context, normal, field)
+    if position["mode"] == "full":
+        note = FULL_NOTE + ("" if normal is None else FILM_NOTE)
+        context.results["model"]["approximation"] = note
+        record.results["approximation"] = note
     symmetry, group = symmetry_block(context, model, field)
     occupation, filled = filling(context, model, field)
     info = filled["info"]

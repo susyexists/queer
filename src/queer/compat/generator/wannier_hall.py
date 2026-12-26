@@ -242,6 +242,7 @@ def hall_model(context: WannierStepContext) -> tuple[WannierModel, dict[str, Any
             imag_onsite_tol=ONSITE_IMAG_TOL_EV,
         )
         context.results["model"]["approximation"] = FULL_POSITION_NOTE
+        context.results["approximation"] = FULL_POSITION_NOTE
         return model, report
     context.record.warn(
         WARN_POSITION_DIAGONAL_ONLY, f"the Wannier centres alone stand for the positions: {reason}"

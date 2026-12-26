@@ -171,6 +171,8 @@ def test_nested_meshes_add_up_to_the_librarys_tensors_in_one_convention(tmp_path
     assert block["tensors"]["injection"]["unit"] == "A/(V^2 s)"
     paths = {entry["path"] for entry in document["outputs"]}
     assert {"Out/photocurrent.json", *(f"Out/photocurrent_{name}.dat" for name in PARTS)} <= paths
+    assert "position matrices of the WANNIER run" in document["approximation"]
+    assert "across the layer" not in document["approximation"]
 
 
 def test_the_level_of_a_metal_is_the_absolute_fermi_energy(tmp_path):
@@ -220,6 +222,7 @@ def test_a_film_carries_sheet_currents_in_its_plane_and_a_field_across_it(tmp_pa
     assert (
         block["filling"]["occupied_bands"] == 1 and block["position"]["along_normal"] == "wannier90_centres"
     )
+    assert "across the layer the Wannier centres alone" in document["approximation"]
     mesh = document["integration"]["mesh"]
     assert mesh[2] == 1
     expected = photocurrent(
