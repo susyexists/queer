@@ -1,6 +1,8 @@
 # Migration notes
 
-## Unreleased: normal and magnetic photocurrents in one pass
+## QUEER 1.9.0: shift and injection photocurrents, Fermi arcs beside the Weyl nodes
+
+**Normal and magnetic photocurrents in one pass.**
 
 - New `queer.observables.photocurrent`, also a registered workflow: the shift current, the
   magnetic shift current (circular light, time-odd), the circular injection current and the
@@ -30,7 +32,7 @@
   position moments, which no kernel reads; `shift_current` also computes the first derivatives
   once per k-point. Its numbers are unchanged.
 
-## QUEER 1.8.13: Fermi arcs beside the Weyl nodes
+**Fermi arcs beside the Weyl nodes.**
 
 - `QUEER_WEYL` gains `weyl_arc_surface` (Miller indices of the model's own reciprocal basis; off
   when unset), `weyl_arc_energy_eV`, `weyl_arc_mesh` and `weyl_arc_eta_meV`. With a surface it
