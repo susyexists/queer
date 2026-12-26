@@ -1038,7 +1038,9 @@ python -m queer generator run --step QUEER_WANNIER_PHOTOCURRENT --params queer_p
 The `photocurrent` block holds each tensor's largest value, the peak of every component, the
 change of the last halving and the verdict; `integration` lists every mesh. The spectra are in
 `Out/photocurrent.json` and one `Out/photocurrent_<tensor>.dat` each, rewritten after every
-mesh; `Out/photocurrent.png` shows them, and `Out/photocurrent_maps.npz` and `.png` the maps.
+mesh; `Out/photocurrent.png` shows them. `Out/photocurrent_maps.npz` holds the maps of every
+in-plane component, and its `.png` draws, for each tensor, the allowed one that carries the most
+current at the two energies.
 
 ### Quantum geometry of the PythTB engine
 

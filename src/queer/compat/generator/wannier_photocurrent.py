@@ -170,7 +170,7 @@ def step_model(
     centres = np.array(context.centres, dtype=float)
     positions = model.position_matrices
     hopping = model.hopping_matrices
-    if normal is None and np.array_equal(centres, model.centres):
+    if normal is None and model.centres is not None and np.array_equal(centres, model.centres):
         return model, report
     positions = None if positions is None else np.array(positions)
     hopping = np.array(hopping)
@@ -638,7 +638,7 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
         )
     plot_spectra(context, omega, spectra, reports)
     if maps:
-        write_maps(context, maps, list(map_energies or ()), spectra)
+        write_maps(context, maps, list(map_energies or ()), spectra, symmetry.get("allowed"))
 
 
 def _forbidden(spectra: _Spectra, resolved: np.ndarray, group) -> dict[str, float]:
@@ -661,8 +661,31 @@ def _map_values(result, thickness: float) -> dict[str, np.ndarray]:
     }
 
 
-def write_maps(context: WannierStepContext, maps, energies: list[float], spectra: _Spectra) -> None:
-    """``Out/photocurrent_maps.npz``: every in-plane component on the last mesh; its figure shows the largest."""
+def map_components(
+    data, components: dict[str, list[str]], allowed: dict[str, list[str]] | None
+) -> dict[str, int]:
+    """Per tensor, the in-plane component that carries the largest current at the mapped energies.
+
+    One that symmetry forbids can have the largest values in k, which cancel over the zone.
+    """
+    chosen = {}
+    for name, names in components.items():
+        carried = np.abs(data[name].mean(axis=(0, 1), dtype=float)).max(axis=0)
+        if allowed is not None:
+            carried = np.where([text in allowed[name] for text in names], carried, 0.0)
+        if carried.max(initial=0.0) > 0:
+            chosen[name] = int(carried.argmax())
+    return chosen
+
+
+def write_maps(
+    context: WannierStepContext,
+    maps,
+    energies: list[float],
+    spectra: _Spectra,
+    allowed: dict[str, list[str]] | None,
+) -> None:
+    """``Out/photocurrent_maps.npz``: every in-plane component on the last mesh, and its figure."""
     a, b = context.periodic
     mesh = maps[-1][0]
     shape = (mesh[a], mesh[b])
@@ -681,7 +704,7 @@ def write_maps(context: WannierStepContext, maps, energies: list[float], spectra
     target.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(target, **data)
     context.record.add_output(MAPS_FILE, "k-resolved photocurrents (data)", "data")
-    plot_maps(context, data, components, energies, spectra)
+    plot_maps(context, data, components, map_components(data, components, allowed), energies, spectra.normal)
 
 
 def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports) -> None:
@@ -718,31 +741,31 @@ def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports)
         context.record.warn(WARN_PLOT_SKIPPED, f"photocurrent.png skipped: {error}")
 
 
-def plot_maps(context: WannierStepContext, data, components, energies, spectra: _Spectra) -> None:
-    """``Out/photocurrent_maps.png``: for each tensor its largest in-plane component, where its weight is."""
-    names = [name for name in TENSORS if np.abs(data[name]).max(initial=0.0) > 0]
-    figure = new_figure((3.4 * len(energies) + 0.8, 3.0 * max(len(names), 1)))
-    if figure is None or not names:
+def plot_maps(
+    context: WannierStepContext, data, components, chosen: dict[str, int], energies, normal
+) -> None:
+    """``Out/photocurrent_maps.png``: each tensor's ``chosen`` component, where its weight in the zone is."""
+    figure = new_figure((3.4 * len(energies) + 0.8, 3.0 * max(len(chosen), 1)))
+    if figure is None or not chosen:
         return
     try:
         a, b = context.periodic
         reciprocal = 2.0 * np.pi * np.linalg.inv(np.asarray(context.lattice, float)).T
-        plane = [axis for axis in range(3) if axis != spectra.normal]
+        plane = [axis for axis in range(3) if axis != normal]
         size = data["mesh"]
         rows, columns = np.meshgrid(*(np.arange(-(n // 2), n - n // 2) for n in size), indexing="ij")
         k = rows[..., None] / size[0] * reciprocal[a] + columns[..., None] / size[1] * reciprocal[b]
-        axes = figure.subplots(len(names), len(energies), squeeze=False, subplot_kw={"aspect": "equal"})
-        for row, name in enumerate(names):
+        axes = figure.subplots(len(chosen), len(energies), squeeze=False, subplot_kw={"aspect": "equal"})
+        for row, (name, best) in enumerate(chosen.items()):
             grid = np.roll(data[name], (size[0] // 2, size[1] // 2), axis=(0, 1))
-            best = int(np.abs(grid).sum(axis=(0, 1, 2)).argmax())
             for column, energy in enumerate(energies):
                 axis, values = axes[row, column], grid[..., column, best]
                 weight = np.abs(values)
                 far = np.maximum(np.abs(k[..., plane[0]]), np.abs(k[..., plane[1]]))
                 ranked = np.argsort(far, axis=None)
-                inside = np.cumsum(weight.ravel()[ranked]) <= 0.98 * weight.sum()
+                inside = np.cumsum(weight.ravel()[ranked]) <= 0.95 * weight.sum()
                 reach = 1.2 * float(far.ravel()[ranked][inside].max(initial=0.0)) or float(far.max())
-                limit = float(np.quantile(weight[weight > 0], 0.999)) if weight.any() else 1.0
+                limit = float(np.quantile(weight[far <= reach], 0.98)) or 1.0
                 axis.pcolormesh(
                     k[..., plane[0]],
                     k[..., plane[1]],

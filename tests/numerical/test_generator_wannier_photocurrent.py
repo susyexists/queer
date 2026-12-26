@@ -19,6 +19,7 @@ from wannier90_tb import write_tb
 
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK, RESULTS_FILENAME
 from queer.compat.generator.runner import run
+from queer.compat.generator.wannier_photocurrent import map_components
 from queer.models.wannier import WannierModel
 from queer.observables.nonlinear import photocurrent
 from queer.physics.operators import hermitian_part
@@ -252,6 +253,17 @@ def test_a_film_carries_sheet_currents_in_its_plane_and_a_field_across_it(tmp_pa
             assert "z" not in component
             assert_allclose(mean[:, position], values[name][component][[10, 20]], atol=0.01 * size)
     assert "Out/photocurrent_maps.npz" in {entry["path"] for entry in document["outputs"]}
+
+
+def test_the_map_figure_draws_the_component_that_carries_the_current():
+    # The first component is large in k and cancels over the zone; the second carries the current.
+    sign = np.where(np.arange(16).reshape(4, 4) % 2, 1.0, -1.0)[..., None]
+    data = {name: np.stack([9 * sign, 0.5 + 0 * sign], axis=-1) for name in ("shift", "injection")}
+    data["injection"] = data["injection"] * [1, 0]
+    components = {"shift": ["xxx", "yyy"], "injection": ["xxy", "yxy"]}
+    assert map_components(data, components, None) == {"shift": 1}
+    assert map_components(data, components, {"shift": ["xxx"], "injection": []}) == {}
+    assert map_components(data, components, {"shift": ["xxz", "yyy"], "injection": []}) == {"shift": 1}
 
 
 def test_a_field_that_closes_the_gap_keeps_the_electrons(tmp_path):
