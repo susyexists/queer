@@ -29,7 +29,8 @@ chirality from the flux and from sign det J, class, type, velocities, the flux
 cube, and how far the model's smallest near-symmetry breaking can move it, with
 ``cuts``: bands N-1..N+2 along kx, ky and kz through one node of each family, the
 families nearest E_F first, as Xu et al. draw the cones of TaP) and
-``Out/weyl_nodes_bz.png``. ``weyl_near_symmetry`` marks a pair whose nodes such a
+``Out/weyl_nodes_bz.png``. With ``weyl_arc_surface`` the Fermi arcs of that plane follow
+(:mod:`.weyl_arcs`). ``weyl_near_symmetry`` marks a pair whose nodes such a
 breaking can move farther than their nearest neighbour: their number and places
 are not settled at the model's accuracy.
 """
@@ -58,6 +59,7 @@ from .results import (
     write_json_atomic,
 )
 from .wannier_steps import WannierStepContext
+from .weyl_arcs import arc_settings, run_arcs
 
 NODES_FILE = f"{OUT_DIR}/weyl_nodes.json"
 CHECKPOINT_FILE = f"{OUT_DIR}/weyl_nodes_checkpoint.json"
@@ -181,6 +183,8 @@ def run_weyl(context: WannierStepContext) -> None:
             f"{list(context.periodic)} only."
         )
         return
+    # Asked-for arcs are checked before the search, so a bad surface fails in seconds.
+    arc_settings(params)
     if params.get("symmetrize_model"):
         symmetrize_model(context)
     spacing = settings(params)["mesh_spacing"]
@@ -188,6 +192,7 @@ def run_weyl(context: WannierStepContext) -> None:
     # One table for the band selection and every pair: they share its workers and its meshes.
     with node_table(context.model, execution) as table:
         _search_pairs(context, table, block, started)
+    run_arcs(context, context.workspace / NODES_FILE, started)
 
 
 def _search_pairs(

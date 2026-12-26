@@ -912,6 +912,23 @@ python -m queer generator run --step QUEER_WEYL --params queer_params.json
   its k-points ([Images of the long hops](#images-of-the-long-hops)). In a TaAs model the 16
   W2 nodes, equal by symmetry, spread over 3.2 meV with `recompute`, 1.5 meV with `off` and
   0.03 meV with `atoms`; all three find 8 + 16 nodes.
+- `weyl_arc_surface` (Miller indices h k l of the model's own reciprocal basis; off when
+  unset) draws the Fermi arcs after the search (`queer.compat.generator.weyl_arcs`). The model
+  is re-expressed in a cell whose first two vectors span the plane and whose third leaves it by
+  one plane (`queer.physics.surface_cell.surface_basis`, an integer change of cell, no orbital
+  added), and cleaved at the middle of the widest gap between its atomic layers, each Wannier
+  function going with the atom its hops are placed by. Sancho-Rubio decimation
+  (`queer.observables.arcs.surface_spectra`) gives the spectral weight of the outermost
+  principal layer of both faces the cleave leaves (`surface`, outward normal along
+  h b1 + k b2 + l b3, and `opposite`) and of the bulk at `weyl_arc_energy_eV` (vs E_F, default
+  0) on a `weyl_arc_mesh` grid over the surface zone (default 151), broadened by
+  `weyl_arc_eta_meV` (default 2). The counted nodes of each pair are projected into the zone and
+  merged where they land together; each group's net chirality is the net number of arcs that end
+  there (`queer.observables.arcs.project_nodes`). Ends are counted pair by pair (`pairs`), since
+  the arcs of a pair live in its gap; `arc_ends` and the figure's markers are those of the pair
+  with the node nearest the map's energy. `Out/weyl_arcs.json`, `Out/weyl_arcs.png` and
+  `weyl.arcs`; a map that cannot be made warns `weyl_arcs_skipped` and leaves the nodes as found.
+  WannierTools draws the same map (`SurfState`, `ArcFS`) from its own choice of surface cell.
 
 The step writes the `weyl` block (counts, net chirality, orbits, E_F and the model's
 charge-neutral level at its electron count), `Out/weyl_nodes.json` (each node's fractional and Cartesian k,

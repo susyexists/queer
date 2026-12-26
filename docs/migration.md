@@ -1,5 +1,15 @@
 # Migration notes
 
+## QUEER 1.8.13: Fermi arcs beside the Weyl nodes
+
+- `QUEER_WEYL` gains `weyl_arc_surface` (Miller indices of the model's own reciprocal basis; off
+  when unset), `weyl_arc_energy_eV`, `weyl_arc_mesh` and `weyl_arc_eta_meV`. With a surface it
+  writes `Out/weyl_arcs.json`, `Out/weyl_arcs.png` and the `weyl.arcs` block after the search; the
+  nodes and everything else are unchanged, and nothing changes without the parameter.
+- New `queer.physics.surface_cell` (`surface_basis`, `surface_translations`, `surface_kpoints`,
+  `rehome`, `cleave_fraction`) and `queer.observables.arcs` (`surface_cell`, `surface_spectra`,
+  `principal_blocks`, `project_nodes`). New warning code `weyl_arcs_skipped`.
+
 ## QUEER 1.8.12: Weyl models that keep their run's symmetries, band lines through the nodes
 
 **A model that keeps its run's symmetries exactly.**
