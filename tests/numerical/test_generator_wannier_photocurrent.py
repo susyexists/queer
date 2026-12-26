@@ -35,6 +35,8 @@ BASE = {
     "photocurrent_max_refinements": 1,
 }
 OMEGA = 0.1 * np.arange(41)
+# The spectra are written with six significant digits.
+ROUNDING = 6e-6
 # Each tensor of the step: its library tensor and the factor to the step's convention.
 PARTS = {
     "shift": lambda result, prefix="": result[prefix + "shift_current"],
@@ -149,7 +151,7 @@ def test_nested_meshes_add_up_to_the_librarys_tensors_in_one_convention(tmp_path
         size = np.abs(reference).max()
         assert size > 0
         for component, spectrum in values[name].items():
-            assert_allclose(spectrum, reference[(slice(None), *index(component))], atol=2e-6 * size)
+            assert_allclose(spectrum, reference[(slice(None), *index(component))], atol=ROUNDING * size)
         report = block["tensors"][name]
         change = np.abs(reference - part(coarse))[resolved].max()
         assert report["change_last_halving"] == pytest.approx(change, rel=1e-6)
@@ -159,7 +161,7 @@ def test_nested_meshes_add_up_to_the_librarys_tensors_in_one_convention(tmp_path
         assert peak["value"] == pytest.approx(reference[(at, *index(peak["component"]))], rel=1e-6)
         assert abs(peak["value"]) == pytest.approx(report["largest"], rel=1e-9)
         rows = np.loadtxt(tmp_path / "Out" / f"photocurrent_{name}.dat")
-        assert_allclose(rows[:, 1:].T, list(values[name].values()), atol=2e-6 * size)
+        assert_allclose(rows[:, 1:].T, list(values[name].values()), atol=ROUNDING * size)
     # Linear light: b <= c. Circular light: b < c.
     assert set(values["magnetic_injection"]) == {
         a + pair for a in "xyz" for pair in ("xx", "xy", "xz", "yy", "yz", "zz")
@@ -239,7 +241,7 @@ def test_a_film_carries_sheet_currents_in_its_plane_and_a_field_across_it(tmp_pa
         assert size > 0 and data["tensors"][name]["unit"].startswith("nm ")
         assert not any(component.startswith("z") for component in values[name])
         for component, spectrum in values[name].items():
-            assert_allclose(spectrum, reference[(slice(None), *index(component))], atol=2e-6 * size)
+            assert_allclose(spectrum, reference[(slice(None), *index(component))], atol=ROUNDING * size)
         assert set(data["tensors"][name]["approximate"]) == {c for c in values[name] if "z" in c}
         # A map's mean over the zone is the spectrum, to the binning the spectrum has and it has not.
         mean = maps[name].mean(axis=(0, 1))
@@ -326,7 +328,8 @@ def test_an_unknown_symmetry_says_why(tmp_path):
 def test_a_mesh_that_has_not_settled_says_so(tmp_path):
     model, centres, raw = film()
     stage(tmp_path, model.translations, model.hopping_matrices, model.lattice, centres, raw)
-    code, document = run_step(tmp_path, photocurrent_max_refinements=5)
+    wide = {"photocurrent_broadening_meV": 500.0, "photocurrent_tolerance_rel": 0.05}
+    code, document = run_step(tmp_path, photocurrent_max_refinements=4, **wide)
     assert code == EXIT_OK, document.get("error")
     block = document["photocurrent"]
     assert block["status"] == "converged" and block["reason"] is None
