@@ -482,6 +482,30 @@ source_references = ["docs/generator_services.md#numerical-ports-of-the-pythtb-e
 independent_tests = ["tests/numerical/test_slab_edges.py::test_cluster_summed_weights_are_invariant_inside_degenerate_clusters", "tests/numerical/test_slab_edges.py::test_haldane_ribbon_carries_one_chiral_mode_on_each_edge"]
 
 [[equations]]
+id = "surface.plane_cell"
+expression = "M in Z^(3x3), det M = 1, m.M_1 = m.M_2 = 0, m.M_3 = 1 for m = (h,k,l)/gcd; A' = M A, R' = R M^(-1), k' = k M^T; H'_ij(R') = H_ij(R' + (s_i - s_j) e_3), s_i = floor(x_i3 - cut)"
+input_units = "A: Angstrom; R: integer lattice translations; k: fractional; x: fractional heights in the new cell"
+output_units = "the same table in the new cell's units"
+assumptions = ["The plane is a lattice plane of the table's own lattice", "Moving an orbital by whole cells is a gauge change: every level stays"]
+conventions = ["Rows u, v of M span the plane and are Lagrange-reduced; t = M_3 leaves it by one plane", "The cleave defaults to the middle of the widest gap between atomic heights; every orbital then lies in [cut, cut + 1)"]
+canonical = "queer.physics.surface_cell:surface_basis"
+specialized_backends = ["queer.physics.surface_cell:surface_translations", "queer.physics.surface_cell:surface_kpoints", "queer.physics.surface_cell:rehome", "queer.physics.surface_cell:cleave_fraction"]
+source_references = ["docs/generator_services.md#weyl-points-queer-only"]
+independent_tests = ["tests/numerical/test_surface_arcs.py::test_the_surface_basis_spans_the_plane_and_steps_one_plane_at_a_time", "tests/numerical/test_surface_arcs.py::test_the_surface_cell_keeps_every_level_and_moves_k_with_it", "tests/numerical/test_surface_arcs.py::test_rehoming_keeps_the_levels_and_every_hop_s_length"]
+
+[[equations]]
+id = "surface.semi_infinite_fermi_arcs"
+expression = "A_face(k_par, E) = -Im Tr G_face(k_par, E + i*eta)/pi, G_face from Sancho-Rubio decimation of the principal layers h0(k_par), h1(k_par) = sum_(R: R_3 = d) H(R) exp(2*pi*i*k_par.R_par)"
+input_units = "H: eV; E, eta: eV; k_par: fractional in-plane"
+output_units = "states/eV per principal layer"
+assumptions = ["Orthogonal Wannier functions", "A principal layer holds the longest hop along t, so layers couple to their neighbours only"]
+conventions = ["surface: the face whose outward normal is h b1 + k b2 + l b3; opposite: the other face of the same cleave", "Nodes projected within 1e-3 1/A merge; a group's net chirality is the net number of arcs that end there"]
+canonical = "queer.observables.arcs:surface_spectra"
+specialized_backends = ["queer.observables.arcs:principal_blocks", "queer.observables.arcs:project_nodes", "queer.observables.surface:_decimate"]
+source_references = ["docs/generator_services.md#weyl-points-queer-only", "https://doi.org/10.1088/0305-4608/15/4/009"]
+independent_tests = ["tests/numerical/test_surface_arcs.py::test_decimation_agrees_with_the_existing_surface_green_function_and_a_thick_slab", "tests/numerical/test_surface_arcs.py::test_a_fermi_arc_joins_the_projections_of_two_opposite_nodes", "tests/numerical/test_generator_weyl_arcs.py::test_a_side_surface_shows_the_arc_between_the_projected_nodes"]
+
+[[equations]]
 id = "electronic.histogram_gaussian_dos"
 expression = "DOS_j = sum_i N_i/(N_k*dE)*K_(j-i); K_m = exp(-(m*dE)^2/(2*sigma^2))/sum_(m') exp(-(m'*dE)^2/(2*sigma^2)) for |m| <= ceil(5*sigma/dE)"
 input_units = "N: eigenvalue counts per bin; dE and sigma: eV"

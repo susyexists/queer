@@ -776,17 +776,19 @@ class WannierStepContext:
         *,
         chunk: int | None = None,
         n_orb: int | None = None,
+        fixed_bytes: float | None = None,
     ) -> ExecutionOptions:
         """Execution options of a stage solving ``n_items`` k-points, logged and recorded.
 
         A model stage's workers each hold the folded table's matrices; a stage
-        solving matrices of its own (a slab's) gives their size as ``n_orb``, and
-        one whose tasks cannot be split (a Wilson loop) its task size as ``chunk``.
+        solving matrices of its own (a slab's) gives their size as ``n_orb`` and
+        what each worker holds besides as ``fixed_bytes``, and one whose tasks
+        cannot be split (a Wilson loop) its task size as ``chunk``.
         """
         if n_orb is None:
             size, fixed = self.n_orb, model_fixed_bytes(len(self.table_R), self.n_orb)
         else:
-            size, fixed = int(n_orb), 0.0
+            size, fixed = int(n_orb), float(fixed_bytes or 0.0)
         return self.planner.plan(stage, per_k_matrices, n_items, n_orb=size, fixed_bytes=fixed, chunk=chunk)
 
     def band_path(self) -> dict[str, Any]:
