@@ -117,7 +117,7 @@ def test_the_position_matrices_of_the_run_enter_the_curvature(tmp_path):
     block = document["ahc"]
     assert block["position"]["mode"] == "full" and document["integration"]["mesh"] == [16, 16, 16]
     assert document["approximation"] == document["model"]["approximation"]
-    assert document["approximation"].startswith("full position matrix")
+    assert document["approximation"].startswith("Full position matrices")
     assert 0 < block["position"]["checks"]["antihermitian_max_A"] < 0.01
     symmetric, _ = hermitian_part(job.translations, raw)
     exact = WannierModel(job.translations, job.raw, lattice=job.lattice, centres=centres, position=symmetric)
