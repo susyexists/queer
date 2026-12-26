@@ -169,6 +169,11 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "weyl_energy_window_eV": None,
         # Off: the model as the Wannier run wrote it. On, it keeps its run's symmetries exactly.
         "symmetrize_model": False,
+        # The Fermi-arc map after the search: none unless a plane's Miller indices are given.
+        "weyl_arc_surface": None,
+        "weyl_arc_energy_eV": 0.0,
+        "weyl_arc_mesh": 151,
+        "weyl_arc_eta_meV": 2.0,
         # The anomalous Hall conductivity (QUEER_WANNIER_AHC only).
         "ahc_energy_range_eV": (-0.5, 0.5),
         "ahc_energy_step_meV": 10.0,
@@ -308,6 +313,10 @@ WEYL_KEYS = (
     "weyl_chirality_radius_invA",
     "weyl_energy_window_eV",
     "symmetrize_model",
+    "weyl_arc_surface",
+    "weyl_arc_energy_eV",
+    "weyl_arc_mesh",
+    "weyl_arc_eta_meV",
 )
 AHC_KEYS = (
     "ahc_energy_range_eV",
@@ -425,6 +434,10 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             },
             "weyl_energy_window_eV": {"kind": "float_vector", "shape": 2, "ordered": True, "unit": "eV"},
             "symmetrize_model": {"kind": "boolean"},
+            "weyl_arc_surface": {"kind": "float_vector", "shape": 3, "min": -12, "max": 12},
+            "weyl_arc_energy_eV": {"kind": "number", "min": -5, "max": 5, "unit": "eV"},
+            "weyl_arc_mesh": {"kind": "integer", "min": 11, "max": 601},
+            "weyl_arc_eta_meV": {"kind": "number", "min_exclusive": 0, "max": 100, "unit": "meV"},
         },
         STEP_WANNIER_AHC: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},
