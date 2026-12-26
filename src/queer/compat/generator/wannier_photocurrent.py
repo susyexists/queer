@@ -695,7 +695,11 @@ def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports)
             axis.set_xlim(omega[0], omega[-1])
             unit = report["unit"].replace("microA", "µA").replace("^2", "²").replace("nm ", "nm·")
             axis.set_ylabel(f"{report['label']}\n({unit})", fontsize=9)
-            if shown and not report["zero_by_symmetry"]:
+            if report["zero_by_symmetry"]:
+                axis.text(
+                    0.97, 0.95, "zero by symmetry", transform=axis.transAxes, ha="right", va="top", fontsize=8
+                )
+            elif shown:
                 axis.legend(frameon=False, fontsize=8, ncols=2)
         for axis in axes[1]:
             axis.set_xlabel("Photon energy (eV)")
