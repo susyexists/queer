@@ -975,6 +975,71 @@ and split cells. `Out/ahc.dat` is
 rewritten after every mesh, and `Out/ahc.png` shows the scan with that change as a band.
 The sign is `sigma_ab = -(e^2/hbar) int f Omega_ab d^3k/(2 pi)^3`, as postw90 writes it.
 
+### Shift and injection currents of a Wannier model (QUEER only)
+
+`QUEER_WANNIER_PHOTOCURRENT` integrates the four second-order direct photocurrents of the
+step's own model with `queer.observables.photocurrent`, on meshes refined until they settle:
+
+```bash
+python -m queer generator run --step QUEER_WANNIER_PHOTOCURRENT --params queer_params.json
+```
+
+| Tensor | Light | Needs broken | Unit (3D) |
+|---|---|---|---|
+| `shift` | linear | inversion | µA/V² |
+| `magnetic_shift` | circular | inversion and time reversal | µA/V² |
+| `injection` | circular | inversion | A/(V² s) |
+| `magnetic_injection` | linear | inversion and time reversal | A/(V² s) |
+
+- One convention holds for all four real tensors, with E(t) = E e^(-iωt) + c.c. and carriers of
+  charge -e: J^a, or dJ^a/dt for the injection currents, is 2 χ^abc Re(E^b E^c*) for linear
+  light and 2 χ^abc Im(E^b E^c*) for circular light, summed over b and c. In Wang and Qian's
+  notation (npj Comput. Mater. 6, 199) they are σ_NSC, iσ_MSC, iη_NIC and η_MIC. The spectra
+  list b ≤ c for linear and b < c for circular light.
+- The photon energies are `photocurrent_energy_range_eV` (default 0 to 2 eV) in steps of
+  `photocurrent_energy_step_meV` (2). Lines are Lorentzians of half width
+  `photocurrent_broadening_meV` (10), with their antiresonant partners. Only transitions between
+  bands count; the Fermi-surface currents of a metal are not in these tensors.
+- Levels closer than `photocurrent_degeneracy_tol_meV` (half the broadening when unset) form
+  one block. An unsymmetrised model splits Kramers pairs by up to a few meV, which would
+  otherwise put spurious resonances into the sums over intermediate states. Blocks never join
+  bands across the gap.
+- `ws_correction` `auto` places the hops by the atoms, which keeps the crystal's symmetry and
+  with it the zeros of the tensors. `position_operator` is as in the Hall step.
+- `occupation` `auto` fills the bands below a gap, else the levels below `fermi_energy`;
+  `fermi` always uses `fermi_energy`.
+- For a layer the currents flow in its plane and the values are sheet values (nm times the
+  unit above). Its normal must lie along a Cartesian axis. Along the normal the position is
+  the Wannier centre alone, so the components with light along it are marked `approximate`.
+- `photocurrent_film_field_mV_A` (layers only) adds the potential energy |e| E z of a uniform
+  field at the Wannier centres; an electron at the top of the layer rises for a positive field.
+  It is the field inside the film. A film screens an outside field, often by more than ten
+  times, so do not enter the field of a DFT run's `EFIELD` here. The film keeps its electrons:
+  if the field closes the gap, the level moves to the one that holds them.
+- The first Gamma-origin mesh has points at most `photocurrent_mesh_spacing_invA` (0.06) apart.
+  Each refinement halves the spacing, at most `photocurrent_max_refinements` (4) times, and
+  computes the new points only.
+- `status` is `converged` when the last halving changed every tensor, at every photon energy
+  above the broadening, by at most `photocurrent_tolerance_rel` (0.02) of its largest value or
+  by 1e-3 of the natural scale (e³/(h eV), e³/h²; times 1 nm for a layer). Otherwise it is
+  `not_converged`, with the reason and the warning `photocurrent_unconverged`: the refinements
+  ran out, the next mesh adds over 2e7 points, or it would not fit in `time_budget_s`. The job
+  still ends `ok`, so read the status. A small broadening needs a fine mesh.
+- `symmetry` names the components that the magnetic group of the run's own levels allows,
+  found as for `symmetrize_model` and also for layers. A tensor with no allowed component is
+  `zero_by_symmetry` and does not hold up the convergence; `forbidden` is the largest value
+  the model puts where symmetry allows none, the noise floor of the allowed ones.
+- `photocurrent_map_energies_eV` (two photon energies, layers only) adds the k-resolved values
+  of every in-plane component; their mean over the zone is the sheet value.
+- `photocurrent_without_spin_orbit` marks a model whose Wannier functions are not spinors: its
+  magnetic pair vanishes in a collinear crystal. `photocurrent_beyond_frozen_window` marks
+  photon energies that lift electrons out of the frozen window.
+
+The `photocurrent` block holds each tensor's largest value, the peak of every component, the
+change of the last halving and the verdict; `integration` lists every mesh. The spectra are in
+`Out/photocurrent.json` and one `Out/photocurrent_<tensor>.dat` each, rewritten after every
+mesh; `Out/photocurrent.png` shows them, and `Out/photocurrent_maps.npz` and `.png` the maps.
+
 ### Quantum geometry of the PythTB engine
 
 `QUEER_QGEOM` (alias `PYTHTB_QGEOM`) runs the Generator's quantum-geometry step: the

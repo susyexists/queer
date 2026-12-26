@@ -118,6 +118,9 @@ WARN_FERMI_OUTSIDE_GAP = "fermi_outside_model_gap"
 WARN_NEAR_SYMMETRY = "weyl_near_symmetry"
 WARN_AHC_UNCONVERGED = "ahc_unconverged"
 WARN_AHC_NO_SOC = "ahc_without_spin_orbit"
+WARN_PHOTOCURRENT_UNCONVERGED = "photocurrent_unconverged"
+WARN_PHOTOCURRENT_NO_SOC = "photocurrent_without_spin_orbit"
+WARN_PHOTOCURRENT_WINDOW = "photocurrent_beyond_frozen_window"
 WARN_MODEL_NOT_SYMMETRIZED = "model_not_symmetrized"
 
 APPROXIMATION_NOTE = (

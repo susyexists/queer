@@ -14,6 +14,10 @@
   over, without averaging.
 - New `queer.models.transforms`: `time_reversal_matrix` and `time_reversed`, a model's exact
   time reverse.
+- New Generator step `QUEER_WANNIER_PHOTOCURRENT`: the four photocurrents of a Wannier model on
+  nested meshes refined until they settle, with sheet values, a field inside the film and
+  k-resolved maps for layers, and the components the magnetic group of the run's own levels
+  allows ([generator_services.md](generator_services.md)).
 - With `scissors`, a degenerate block keeps its whole velocity matrix; only its diagonal was
   kept. `cpge`, `shg`, `pockels` and `second_order_static` with scissors therefore change where
   degenerate bands carry transitions (the Kramers pairs of a PT-symmetric antiferromagnet, for

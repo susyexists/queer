@@ -61,6 +61,12 @@ STEPS = {
         "ahc_max_refinements": 1,
         "ahc_energy_step_meV": 100.0,
     },
+    "QUEER_WANNIER_PHOTOCURRENT": {
+        "photocurrent_mesh_spacing_invA": 1.0,
+        "photocurrent_max_refinements": 1,
+        "photocurrent_energy_step_meV": 100.0,
+        "photocurrent_broadening_meV": 100.0,
+    },
 }
 # OpenMX steps: their PyATB function block, read from the staged scfout.
 OPENMX_STEPS = {
@@ -88,6 +94,7 @@ STEP_BLOCKS = {
     "QUEER_LZ_HALL": "lz_hall",
     "QUEER_WEYL": "weyl",
     "QUEER_WANNIER_AHC": "ahc",
+    "QUEER_WANNIER_PHOTOCURRENT": "photocurrent",
 }
 
 
@@ -198,7 +205,7 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     # QUEER's own steps reproduce no PythTB step.
     counterpart = (
         None
-        if step in ("QUEER_LZ_HALL", "QUEER_WEYL", "QUEER_WANNIER_AHC")
+        if step in ("QUEER_LZ_HALL", "QUEER_WEYL", "QUEER_WANNIER_AHC", "QUEER_WANNIER_PHOTOCURRENT")
         else step.replace("QUEER", "PYTHTB")
     )
     assert document["step_type"] == step and document["counterpart_step_type"] == counterpart
