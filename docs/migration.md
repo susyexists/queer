@@ -1,6 +1,6 @@
 # Migration notes
 
-## Unreleased: the photocurrents of a layer against field, gap and spin
+## QUEER 1.10.0: the photocurrents of a layer against field, gap and spin
 
 - `QUEER_WANNIER_PHOTOCURRENT` for a layer also writes the direct gap over the zone and, with a
   field inside it, the bands without and with the field. Four new parameters, off by default, add
