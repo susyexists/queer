@@ -56,7 +56,16 @@ from ...models.wannier import WannierModel
 from ...observables.nonlinear import photocurrent
 from ...physics.constants import E2_H
 from ...physics.model_symmetry import function_cells, magnetic_operations, shift_hops, space_operations
-from ...physics.tensor_symmetry import cartesian_operations, forbidden_residual, magnetic_tensor_mask
+from ...physics.tensor_symmetry import (
+    cartesian_operations,
+    component_image,
+    forbidden_residual,
+    magnetic_group,
+    magnetic_tensor_mask,
+    mesh_images,
+    mesh_orbits,
+    tensor_projector,
+)
 from ...physics.validation import NumericalError
 from .estimators import band_deviation, comparison_window, uniform_mesh, unwrap_centres
 from .mesh_symmetry import MESH_TOLERANCE_MEV
@@ -67,6 +76,7 @@ from .results import (
     ERR_NUMERICAL,
     OUT_DIR,
     WARN_PHOTOCURRENT_NO_SOC,
+    WARN_PHOTOCURRENT_SYMMETRY,
     WARN_PHOTOCURRENT_UNCONVERGED,
     WARN_PHOTOCURRENT_WINDOW,
     WARN_PLOT_SKIPPED,
@@ -78,6 +88,7 @@ from .wannier_steps import WannierStepContext
 
 DATA_FILE = f"{OUT_DIR}/photocurrent.json"
 MAPS_FILE = f"{OUT_DIR}/photocurrent_maps.npz"
+SMOOTH_MAP_POINTS = 250_000  # a map of more k-points is drawn point by point
 CARTESIAN = "xyz"
 MAX_ENERGIES = 4001
 # The points of one refinement are held at once, and so are the k-resolved maps.
@@ -88,6 +99,8 @@ MATRICES_PER_K = 48
 TIME_MARGIN = 1.2
 # The mesh that fixes a metallic film's level in a field, as many points per Angstrom^-1.
 LEVEL_SPACING_INVA = 0.01
+# The mesh that tells whether a band edge is a pair of bands throughout the zone.
+EDGE_SPACING_INVA = 0.05
 # A peak below this share of its tensor's largest value is not listed.
 PEAK_SHARE = 0.01
 CONVENTION = (
@@ -196,6 +209,25 @@ def step_model(
     return moved, report
 
 
+def in_field(model: WannierModel, normal: int, field: float) -> WannierModel:
+    """``model`` of :func:`step_model` without a field, with ``field`` (V/Angstrom) inside the layer."""
+    if not field:
+        return model
+    height = np.asarray(model.centres, dtype=float)[:, normal]
+    home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
+    diagonal = np.arange(model.nbnd)
+    hopping = np.array(model.hopping_matrices)
+    hopping[home, diagonal, diagonal] += field * (height - 0.5 * (height.min() + height.max()))
+    return WannierModel(
+        model.translations,
+        hopping,
+        lattice=model.lattice,
+        centres=model.centres,
+        position=model.position_matrices,
+        fermi_energy=model.fermi_energy,
+    )
+
+
 def neutral_level(model: WannierModel, electrons: float, points: np.ndarray, execution) -> float:
     """The level (eV, against the model's E_F) below which ``points`` hold ``electrons`` per cell."""
     levels = np.sort(np.ravel(model.energies(points, execution=execution)))
@@ -204,13 +236,16 @@ def neutral_level(model: WannierModel, electrons: float, points: np.ndarray, exe
 
 
 def filling(
-    context: WannierStepContext, model: WannierModel, field: float
+    context: WannierStepContext, model: WannierModel, field: float, held: float | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The occupation arguments of :func:`photocurrent` and their report.
 
-    :func:`photocurrent` takes an absolute chemical potential; the model's energies count from its E_F.
+    ``held`` (eV) keeps the Fermi level there whatever the settings say; the report's ``info`` is then
+    still that of the film's own electrons in the field. :func:`photocurrent` takes an absolute
+    chemical potential; ``held`` and the model's energies count from its E_F.
     """
-    requested = str(context.params.driver_value("occupation", "auto")).lower()
+    requested = "auto" if held is not None else str(context.params.driver_value("occupation", "auto")).lower()
+    report: dict[str, Any]
     info = context.resolve_occupation()
     user = info.get("n_occ_source") == "user"
     level, electrons = 0.0, None
@@ -232,10 +267,13 @@ def filling(
         context.model = model
         info = context.resolve_occupation()
         context.params, context.model = given, without
+    if held is not None:
+        report = {"requested": "fermi", "info": info, "mode": "fermi", "level_eV": held, "electrons": None}
+        return {"chemical_potential": model.fermi_energy + held}, report
     occupied = info.get("n_occ")
     if requested == "bands" and not occupied:
         raise RunnerError(ERR_BAD_PARAMS, "occupation='bands' needs a gapped model or occupied_bands")
-    report: dict[str, Any] = {"requested": requested, "info": info}
+    report = {"requested": requested, "info": info}
     if requested == "bands" or (requested == "auto" and occupied and (user or not info.get("metal"))):
         assert occupied is not None
         report.update(mode="bands", occupied_bands=int(occupied))
@@ -327,6 +365,42 @@ def component_names(light: str, normal: int | None = None) -> list[str]:
     ]
 
 
+def project(values: np.ndarray, projector: np.ndarray) -> np.ndarray:
+    """``values`` (..., 3, 3, 3) through a projector of :func:`tensor_projector`."""
+    return (values.reshape(-1, 27) @ projector.T).reshape(values.shape)
+
+
+class Reduction:
+    """The meshes of a model whose magnetic ``group`` leaves one k-point per orbit to compute."""
+
+    def __init__(self, group, lattice):
+        self.group = magnetic_group(group)
+        self.lattice = lattice
+        self.projectors = {
+            name: tensor_projector(self.group, spec["source"]) for name, spec in TENSORS.items()
+        }
+
+    def fits(self, mesh) -> bool:
+        return mesh_images(self.group, self.lattice, mesh) is not None
+
+    def orbits(self, index: np.ndarray, mesh) -> tuple[np.ndarray, ...]:
+        """:func:`mesh_orbits` of ``index``."""
+        return mesh_orbits(index, mesh, mesh_images(self.group, self.lattice, mesh))
+
+    def unfold(self, values: dict[str, np.ndarray], components, orbit, through) -> dict[str, np.ndarray]:
+        """k-resolved ``values[name]`` (representative, energy, component) at every point of their orbits."""
+        full = {}
+        for name, kept in values.items():
+            grid = np.empty((len(orbit), *kept.shape[1:]), dtype=kept.dtype)
+            for number, (matrix, antiunitary) in enumerate(self.group):
+                rows = np.flatnonzero(through == number)
+                # The operation takes the point to its representative: its inverse brings the tensor back.
+                back = component_image((matrix.T, antiunitary), TENSORS[name]["source"], components[name])
+                grid[rows] = kept[orbit[rows]] @ back.T
+            full[name] = grid
+        return full
+
+
 class _Spectra:
     """The four tensors on the mesh so far, ``values[name]`` (omega, 3, 3, 3) in the step's convention."""
 
@@ -343,17 +417,26 @@ class _Spectra:
     def approximate(self, component: str) -> bool:
         return self.normal is not None and CARTESIAN[self.normal] in component[1:]
 
-    def add(self, result, share: float) -> None:
-        """Join a pass over new points that make up ``share`` of the mesh with what was there."""
+    def add(self, result, share: float, projectors: dict[str, np.ndarray] | None = None) -> None:
+        """Join a pass over new points that make up ``share`` of the mesh with what was there.
+
+        ``projectors`` turn a sum over one point per orbit into the sum over the orbits.
+        """
         prefix = "" if self.normal is None else "sheet_"
         previous = self.values
         self.values = {}
         for name, spec in TENSORS.items():
             raw = np.asarray(result[prefix + spec["source"]])
             new = spec["factor"] * (raw.imag if np.iscomplexobj(raw) else raw)
+            if projectors is not None:
+                new = project(new, projectors[name])
             self.values[name] = share * new + (1.0 - share) * previous[name] if previous else new
         if previous:
             self.change = {name: np.abs(self.values[name] - previous[name]) for name in TENSORS}
+
+    def symmetrize(self, projectors: dict[str, np.ndarray]) -> None:
+        """Keep the part of the spectra so far that the group allows."""
+        self.values = {name: project(values, projectors[name]) for name, values in self.values.items()}
 
     def columns(self, name: str, source: dict[str, np.ndarray] | None = None) -> np.ndarray:
         """(omega, component) of the reported components."""
@@ -454,6 +537,51 @@ def tensor_reports(
     return reports
 
 
+def error_per_change(levels: list[dict[str, Any]], reports: dict[str, dict[str, Any]]) -> float:
+    """The error a mesh keeps, as a share of what the halving that led to it changed.
+
+    Measured on the last two halvings, for the tensor that settles slowest. With fewer it is that of
+    an error in the spacing squared, 1/3.
+    """
+    if len(levels) < 3:
+        return 1 / 3
+    last, before = levels[-1]["change"], levels[-2]["change"]
+    shares = [
+        last[name] / before[name]
+        for name, report in reports.items()
+        if not report["zero_by_symmetry"] and before[name] > FLOORS[name]
+    ]
+    return min(1.0, max(shares, default=1 / 3))
+
+
+def block_tolerance(widest: float, occupation: dict[str, Any], info: dict[str, Any]) -> float:
+    """The degeneracy tolerance (eV): ``widest``, but never enough to join bands across the gap."""
+    if "occupied_bands" not in occupation:
+        return widest
+    return min(widest, 0.5 * max(float(info.get("direct_gap_eV") or 0.0), 2e-9))
+
+
+def edge_pairs(
+    context: WannierStepContext, model: WannierModel, occupied: int, tolerance: float
+) -> np.ndarray:
+    """The zero-based (occupied, empty) pairs between the highest valence and the lowest conduction level.
+
+    A level counts both its bands where they stay together over the whole zone, as inversion times
+    time reversal keeps them.
+    """
+    low, high = max(occupied - 2, 0), min(occupied + 2, model.nbnd)
+    mesh = uniform_mesh(list(first_mesh(context, EDGE_SPACING_INVA)), context.periodic)
+    options = context.parallel("band edges", 2, len(mesh))
+    levels = model.energies(mesh, bands=range(low, high), execution=options)
+    middle = occupied - low
+    valence, conduction = [occupied - 1], [occupied]
+    if middle == 2 and np.max(levels[1] - levels[0]) <= tolerance:
+        valence.append(occupied - 2)
+    if len(levels) == middle + 2 and np.max(levels[-1] - levels[-2]) <= tolerance:
+        conduction.append(occupied + 1)
+    return np.array([(n, m) for n in valence for m in conduction])
+
+
 def window_limit(context: WannierStepContext, info: dict[str, Any]) -> float | None:
     """The photon energy (eV) that takes the highest electron to the top of the frozen window."""
     top = context.win.dis_froz_max
@@ -461,6 +589,25 @@ def window_limit(context: WannierStepContext, info: dict[str, Any]) -> float | N
         return None
     highest = info.get("vbm_eV") if info.get("n_occ") and not info.get("metal") else None
     return float(top) - context.fermi - float(highest or 0.0)
+
+
+def usable_reduction(context: WannierStepContext, group, symmetry: dict[str, Any], mesh) -> Reduction | None:
+    """The :class:`Reduction` of ``group``, or None with a warning that says why the meshes run in full."""
+    if group is None:
+        reason = str(symmetry.get("reason") or "the symmetry is unknown")
+    else:
+        try:
+            reduction = Reduction(group, context.lattice)
+        except ValueError as error:
+            reason = str(error)
+        else:
+            if reduction.fits(mesh):
+                return reduction
+            reason = "its operations do not map the k-mesh onto itself"
+    context.record.warn(
+        WARN_PHOTOCURRENT_SYMMETRY, f"the model's symmetry was not used to save k-points: {reason}"
+    )
+    return None
 
 
 def run_wannier_photocurrent(context: WannierStepContext) -> None:
@@ -506,9 +653,8 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             "the model need not follow the DFT bands; raise the frozen window of the WANNIER run to go higher",
         )
     given = params.get("photocurrent_degeneracy_tol_meV")
-    tolerance = 0.5 * eta if given is None else 1e-3 * float(given)
-    if "occupied_bands" in occupation:
-        tolerance = min(tolerance, 0.5 * max(float(info.get("direct_gap_eV") or 0.0), 2e-9))
+    widest_block = 0.5 * eta if given is None else 1e-3 * float(given)
+    tolerance = block_tolerance(widest_block, occupation, info)
     relative = float(params.driver_value("photocurrent_tolerance_rel", 0.02))
     refinements = int(params.get("photocurrent_max_refinements", 4))
     mesh = first_mesh(context, float(params.driver_value("photocurrent_mesh_spacing_invA", 0.06)))
@@ -527,19 +673,36 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             for name, spec in TENSORS.items()
         }
         options = {"kmap_omegas": list(map_energies), "kmap_components": in_plane}
+        if str(params.driver_value("photocurrent_map_transitions", "all")) == "edges":
+            if "occupied_bands" not in occupation:
+                raise RunnerError(
+                    ERR_BAD_PARAMS, "photocurrent_map_transitions='edges' needs a gap at the filling"
+                )
+            pairs = edge_pairs(context, model, occupation["occupied_bands"], tolerance)
+            options["kmap_band_pairs"] = pairs
+    reduction = None
+    if params.get("photocurrent_use_symmetry"):
+        reduction = usable_reduction(context, group, symmetry, mesh)
     levels: list[dict[str, Any]] = []
     widest = 0.0
     reason = None
     while True:
         index = new_points(mesh, not levels)
+        # The first mesh runs in full: what it puts where symmetry allows nothing is the model's own noise.
+        thinned = reduction if levels else None
+        points, weights, orbit, through = index, None, None, None
+        if thinned is not None:
+            kept, weights, orbit, through = thinned.orbits(index, mesh)
+            points = index[kept]
         begun = time.time()
-        execution = context.parallel(f"photocurrent {'x'.join(map(str, mesh))}", MATRICES_PER_K, len(index))
+        execution = context.parallel(f"photocurrent {'x'.join(map(str, mesh))}", MATRICES_PER_K, len(points))
         try:
             result = photocurrent(
                 model,
                 omega,
                 eta=eta,
-                kpoints=index / np.asarray(mesh),
+                kpoints=points / np.asarray(mesh),
+                weights=weights,
                 degeneracy_tol=tolerance,
                 accumulation="binned",
                 sheet_axis=None if normal is None else context.folded_axes[0],
@@ -549,17 +712,26 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             )
         except (NumericalError, ValueError, np.linalg.LinAlgError) as failure:
             raise RunnerError(ERR_NUMERICAL, f"the photocurrent sum failed: {failure}") from failure
-        spectra.add(result, len(index) / math.prod(mesh))
+        spectra.add(result, len(index) / math.prod(mesh), None if thinned is None else thinned.projectors)
         widest = max(widest, float(np.max(result["max_block_splitting"])))
         if options:
             thickness = float(result.metadata["sheet_thickness_nm"])
-            maps.append((mesh, index, _map_values(result, thickness)))
+            values = _map_values(result, thickness)
+            if thinned is not None:
+                components = {name: in_plane[spec["source"]] for name, spec in TENSORS.items()}
+                values = thinned.unfold(values, components, orbit, through)
+            maps.append((mesh, index, values))
+        if not levels and group is not None:
+            symmetry["forbidden"] = _forbidden(spectra, resolved, group)
+            if reduction is not None:
+                spectra.symmetrize(reduction.projectors)
         seconds = time.time() - begun
         reports = tensor_reports(spectra, omega, resolved, relative, symmetry)
         level: dict[str, Any] = {
             "mesh": list(mesh),
             "points": math.prod(mesh),
             "new_points": len(index),
+            "computed_points": len(points),
             "seconds": round(seconds, 2),
             "largest": {name: report["largest"] for name, report in reports.items()},
         }
@@ -583,11 +755,13 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
         if spectra.change is not None and all(report["settled"] for report in reports.values()):
             break
         upcoming = (growth - 1) * math.prod(mesh)
+        # Points on the symmetry lines cost a little more than an equal share.
+        ahead = upcoming if reduction is None else 1.1 * upcoming / len(reduction.group)
         if len(levels) > refinements:
             reason = f"the mesh limit was reached (photocurrent_max_refinements = {refinements})"
         elif upcoming > MAX_MESH_POINTS:
             reason = f"the next mesh adds more than {MAX_MESH_POINTS} k-points"
-        elif budget and time.time() - started + TIME_MARGIN * seconds * upcoming / len(index) > budget:
+        elif budget and time.time() - started + TIME_MARGIN * seconds * ahead / len(points) > budget:
             reason = f"the next mesh does not fit in the time budget ({budget:.0f} s)"
         if reason is not None:
             break
@@ -600,8 +774,9 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             WARN_PHOTOCURRENT_UNCONVERGED,
             f"the spectra have not settled on the k-mesh ({', '.join(loose)}): {reason}",
         )
-    if group is not None:
+    if group is not None and reduction is None:
         symmetry["forbidden"] = _forbidden(spectra, resolved, group)
+    symmetry["reduced"] = reduction is not None
     record.results["photocurrent"] = {
         "status": "converged" if reason is None else "not_converged",
         "reason": reason,
@@ -639,6 +814,27 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
     plot_spectra(context, omega, spectra, reports)
     if maps:
         write_maps(context, maps, list(map_energies or ()), spectra, symmetry.get("allowed"))
+    if normal is not None:
+        from .wannier_film import FilmRun, film_figures
+
+        run = FilmRun(
+            context=context,
+            model=model,
+            normal=normal,
+            field=field,
+            omega=omega,
+            eta=eta,
+            widest_block=widest_block,
+            occupation=occupation,
+            info=info,
+            group=group,
+            reduce=reduction is not None,
+            allowed=symmetry.get("allowed"),
+            meshes=[tuple(level["mesh"]) for level in levels],
+            error_share=error_per_change(levels, reports),
+            deadline=started + budget if budget else None,
+        )
+        film_figures(run)
 
 
 def _forbidden(spectra: _Spectra, resolved: np.ndarray, group) -> dict[str, float]:
@@ -706,7 +902,15 @@ def write_maps(
     target.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(target, **data)
     context.record.add_output(MAPS_FILE, "k-resolved photocurrents (data)", "data")
-    plot_maps(context, data, components, map_components(data, components, allowed), energies, spectra.normal)
+    units = {name: spectra.unit(name) for name in TENSORS}
+    plot_maps(
+        context, data, components, map_components(data, components, allowed), energies, spectra.normal, units
+    )
+
+
+def unit_text(unit: str) -> str:
+    """``unit`` as a figure writes it."""
+    return unit.replace("microA", "µA").replace("^2", "²").replace("nm ", "nm·")
 
 
 def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports) -> None:
@@ -727,8 +931,7 @@ def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports)
                 )
             axis.axhline(0.0, color="#888888", linewidth=0.8)
             axis.set_xlim(omega[0], omega[-1])
-            unit = report["unit"].replace("microA", "µA").replace("^2", "²").replace("nm ", "nm·")
-            axis.set_ylabel(f"{report['label']}\n({unit})", fontsize=9)
+            axis.set_ylabel(f"{report['label']}\n({unit_text(report['unit'])})", fontsize=9)
             if report["zero_by_symmetry"]:
                 axis.text(
                     0.97, 0.95, "zero by symmetry", transform=axis.transAxes, ha="right", va="top", fontsize=8
@@ -744,10 +947,10 @@ def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports)
 
 
 def plot_maps(
-    context: WannierStepContext, data, components, chosen: dict[str, int], energies, normal
+    context: WannierStepContext, data, components, chosen: dict[str, int], energies, normal, units
 ) -> None:
     """``Out/photocurrent_maps.png``: each tensor's ``chosen`` component, where its weight in the zone is."""
-    figure = new_figure((3.4 * len(energies) + 0.8, 3.0 * max(len(chosen), 1)))
+    figure = new_figure((4.0 * len(energies) + 0.8, 3.0 * max(len(chosen), 1)))
     if figure is None or not chosen:
         return
     try:
@@ -768,16 +971,21 @@ def plot_maps(
                 inside = np.cumsum(weight.ravel()[ranked]) <= 0.95 * weight.sum()
                 reach = 1.2 * float(far.ravel()[ranked][inside].max(initial=0.0)) or float(far.max())
                 limit = float(np.quantile(weight[far <= reach], 0.98)) or 1.0
-                axis.pcolormesh(
-                    k[..., plane[0]],
-                    k[..., plane[1]],
-                    values,
+                shown = np.ix_(*(np.flatnonzero((far <= reach).any(axis=other)) for other in (1, 0)))
+                smooth = values[shown].size <= SMOOTH_MAP_POINTS
+                mesh = axis.pcolormesh(
+                    k[..., plane[0]][shown],
+                    k[..., plane[1]][shown],
+                    values[shown],
                     cmap="RdBu_r",
                     vmin=-limit,
                     vmax=limit,
-                    shading="nearest",
+                    shading="gouraud" if smooth else "nearest",
                     rasterized=True,
                 )
+                bar = figure.colorbar(mesh, ax=axis, extend="both", shrink=0.85)
+                bar.ax.tick_params(labelsize=7)
+                bar.set_label(unit_text(units[name]), fontsize=7)
                 axis.set(xlim=(-reach, reach), ylim=(-reach, reach))
                 axis.set_title(
                     f"{TENSORS[name]['label']} {components[name][best]}, {energy:g} eV", fontsize=8

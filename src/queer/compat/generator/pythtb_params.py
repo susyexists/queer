@@ -197,6 +197,16 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "photocurrent_film_field_mV_A": 0.0,
         # None: no k-resolved maps.
         "photocurrent_map_energies_eV": None,
+        "photocurrent_map_transitions": "all",
+        # Off: every point of every mesh. On: one point per orbit of the model's own magnetic group.
+        "photocurrent_use_symmetry": False,
+        # None: no sweep of the field inside a layer.
+        "photocurrent_field_range_mV_A": None,
+        "photocurrent_field_step_mV_A": 1.0,
+        # None: at every field of the sweep the layer keeps its electrons.
+        "photocurrent_field_level_meV": None,
+        # None: no spin on a constant-energy contour.
+        "photocurrent_spin_energy_eV": None,
     }
 )
 
@@ -353,6 +363,12 @@ PHOTOCURRENT_KEYS = (
     "photocurrent_tolerance_rel",
     "photocurrent_film_field_mV_A",
     "photocurrent_map_energies_eV",
+    "photocurrent_map_transitions",
+    "photocurrent_use_symmetry",
+    "photocurrent_field_range_mV_A",
+    "photocurrent_field_step_mV_A",
+    "photocurrent_field_level_meV",
+    "photocurrent_spin_energy_eV",
 )
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
@@ -512,6 +528,19 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
                 "min": 0,
                 "unit": "eV",
             },
+            "photocurrent_map_transitions": {"kind": "select", "options": ("all", "edges")},
+            "photocurrent_use_symmetry": {"kind": "boolean"},
+            "photocurrent_field_range_mV_A": {
+                "kind": "float_vector",
+                "shape": 2,
+                "ordered": True,
+                "min": -200,
+                "max": 200,
+                "unit": "mV/Angstrom",
+            },
+            "photocurrent_field_step_mV_A": {"kind": "number", "min_exclusive": 0, "unit": "mV/Angstrom"},
+            "photocurrent_field_level_meV": {"kind": "number", "unit": "meV"},
+            "photocurrent_spin_energy_eV": {"kind": "number", "unit": "eV"},
         },
         STEP_QGEOM: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},

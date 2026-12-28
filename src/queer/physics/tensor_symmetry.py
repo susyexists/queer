@@ -27,6 +27,8 @@ TENSOR_KINDS = {
 # Matrices within this distance (max entry) are one operation; a group stops growing past the cap.
 _SAME = 1e-6
 _LARGEST_GROUP = 192
+# An operation maps a k-mesh onto itself when its matrix on the mesh is this close to whole numbers.
+_WHOLE = 1e-4
 
 
 def cartesian_operations(operations: Iterable, lattice) -> list[tuple[np.ndarray, bool]]:
@@ -147,6 +149,77 @@ def forbidden_residual(tensor, operations: Iterable, kind: str, scale: float | N
         return None
     projector = tensor_projector(operations, kind)
     return float(np.abs(flat - flat @ projector.T).max(initial=0)) / size
+
+
+def mesh_images(operations: Iterable, lattice, mesh: Sequence[int]) -> np.ndarray | None:
+    """Integer matrices W: the row ``index @ W`` is the image of the Gamma-origin mesh point ``index``.
+
+    A unitary operation takes k to R k, an antiunitary one to -R k. None when an operation does
+    not map the mesh onto itself.
+    """
+    reciprocal = np.linalg.inv(np.asarray(lattice, float)).T
+    count = np.asarray(mesh, float)
+    images = []
+    for matrix, antiunitary in _validated(operations):
+        turned = (-1.0 if antiunitary else 1.0) * reciprocal @ matrix.T @ np.linalg.inv(reciprocal)
+        exact = turned * count[None, :] / count[:, None]
+        whole = np.round(exact)
+        if np.abs(exact - whole).max() > _WHOLE:
+            return None
+        images.append(whole.astype(np.int64))
+    return np.array(images)
+
+
+def mesh_orbits(index, mesh: Sequence[int], images) -> tuple[np.ndarray, ...]:
+    """One mesh point of each orbit of a group: ``(kept, size, orbit, through)``.
+
+    ``index`` (n, 3) holds distinct integer mesh points, closed under the group whose
+    :func:`mesh_images` are ``images``. ``kept`` are the rows that represent the orbits and
+    ``size`` their point counts; the operation ``through[i]`` takes point ``i`` to its
+    representative ``kept[orbit[i]]``. A sum over the points of a covariant tensor is the group
+    average of the ``size``-weighted sum over the representatives.
+    """
+    index, count = np.asarray(index, np.int64), np.asarray(mesh, np.int64)
+
+    def code(points):
+        wrapped = points % count
+        return (wrapped[:, 0] * count[1] + wrapped[:, 1]) * count[2] + wrapped[:, 2]
+
+    own = code(index)
+    present = np.sort(own)
+    least, through = own.copy(), np.zeros(len(own), dtype=np.int16)
+    for position, image in enumerate(images):
+        moved = code(index @ image)
+        if not np.array_equal(np.sort(moved), present):
+            raise ValueError("the mesh points are not closed under the operations")
+        lower = moved < least
+        least[lower], through[lower] = moved[lower], position
+    kept = np.flatnonzero(least == own)
+    kept = kept[np.argsort(own[kept])]
+    orbit = np.searchsorted(own[kept], least)
+    if np.any(orbit == len(kept)) or not np.array_equal(own[kept][orbit], least):
+        raise ValueError("the operations form no group")
+    return kept, np.bincount(orbit, minlength=len(kept)), orbit, through
+
+
+def component_image(operation: tuple[np.ndarray, bool], kind: str, names: Sequence[str]) -> np.ndarray:
+    """The matrix taking the components ``names`` of a tensor of ``kind`` to those of its image.
+
+    ``names`` such as ``"xxy"`` hold one of each pair b, c, c, b; the components left out must
+    vanish or not mix with these under the operation.
+    """
+    matrix, antiunitary = _validated([operation])[0]
+    odd, symmetric = TENSOR_KINDS[kind]
+    sign = -1.0 if odd and antiunitary else 1.0
+    places = [tuple("xyz".index(letter) for letter in name) for name in names]
+    image = np.empty((len(places), len(places)))
+    for row, (a, b, c) in enumerate(places):
+        for column, (d, e, f) in enumerate(places):
+            value = matrix[a, d] * matrix[b, e] * matrix[c, f]
+            if e != f:
+                value += (1.0 if symmetric else -1.0) * matrix[a, d] * matrix[b, f] * matrix[c, e]
+            image[row, column] = sign * value
+    return image
 
 
 def components(mask: np.ndarray) -> list[str]:

@@ -1048,9 +1048,45 @@ python -m queer generator run --step QUEER_WANNIER_PHOTOCURRENT --params queer_p
   the model puts where symmetry allows none, the noise floor of the allowed ones.
 - `photocurrent_map_energies_eV` (two photon energies, layers only) adds the k-resolved values
   of every in-plane component; their mean over the zone is the sheet value.
+  `photocurrent_map_transitions` `edges` keeps in the maps only the lines from the highest valence
+  to the lowest conduction level (both bands of a pair that stays degenerate over the zone); the
+  spectra keep every line.
+- `photocurrent_use_symmetry` computes one k-point per orbit of the magnetic group in `symmetry`
+  and averages over the group: 6 to 12 times fewer points for a trigonal layer. The first mesh
+  still runs in full and gives `forbidden`, the size of what the averaging removes. Without a
+  known group, or one that does not map the mesh onto itself, every point runs and
+  `photocurrent_symmetry_unused` says why.
 - `photocurrent_without_spin_orbit` marks a model whose Wannier functions are not spinors: its
   magnetic pair vanishes in a collinear crystal. `photocurrent_beyond_frozen_window` marks
   photon energies that lift electrons out of the frozen window.
+
+For a layer the step also shows where the currents come from:
+
+- The direct gap over the zone, whenever the filling is known: `Out/photocurrent_gap.npz`.
+- With a field, the bands along the path without it and in it: `Out/photocurrent_bands.json`.
+- `photocurrent_field_range_mV_A` with `photocurrent_field_step_mV_A` (1) sweeps the field inside
+  the layer, up to 101 fields. Each gives the four spectra, the smallest direct and indirect gap
+  and the Chern number of the filled bands. They run on the mesh before the spectra's last one.
+  Each field's `change_last_halving` is what the last halving of the spacing did to its in-plane
+  spectra. The step's own next halving changed `error_per_change` times as much, so that share of
+  the change estimates the error left; `photocurrent_sweep_unconverged` names the fields where it
+  passes 10 % of a tensor's largest value, as next to a gap closing. The ends run first and then
+  the midpoints: a sweep that meets `time_budget_s` still spans the range and is marked
+  `photocurrent_sweep_incomplete`. `Out/photocurrent_field.json` holds each tensor's leading
+  component against field and photon energy, `Out/photocurrent_field.npz` every in-plane one.
+  Beyond the first change of the Chern number `Out/photocurrent_berry.npz` maps the Berry
+  curvature.
+- A swept layer keeps its electrons. `photocurrent_field_level_meV` holds the Fermi level instead,
+  that far above the valence top the layer has in the step's own field, so a field that moves
+  bands across it dopes the layer; `occupation` `fermi` holds it at `fermi_energy`. The gaps and
+  the Chern number stay those of the layer's own electrons. Where no gap says which bands are
+  filled in the step's own field, it needs `occupied_bands` (else `photocurrent_level_unused`).
+- `photocurrent_spin_energy_eV` (from E_F) gives the spin of the states on that energy's contour:
+  `Out/photocurrent_spin.npz`. It takes each Wannier function to be purely up or down along z, as
+  the projection it started from. The run does not enforce that, so the spin is `approximate`.
+- The reversed magnetic order needs no run of its own: its `shift` and `injection` are the same and
+  its magnetic pair changes sign, each map at -k. Its spin is the opposite one at -k, which
+  `Out/photocurrent_spin.png` draws beside the calculated order.
 
 The `photocurrent` block holds each tensor's largest value, the peak of every component, the
 change of the last halving and the verdict; `integration` lists every mesh. The spectra are in
