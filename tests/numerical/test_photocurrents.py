@@ -563,6 +563,28 @@ def test_the_half_mesh_and_kmaps_come_from_the_same_pass():
                 assert mean == pytest.approx(expected, rel=1e-11, abs=1e-9)
 
 
+def test_kmap_band_pairs_split_the_maps_and_leave_the_spectra():
+    model = random_model(14)
+    maps = {"kmap_omegas": [OMEGA[3], OMEGA[9]], "kmap_components": {"magnetic_injection_current": ["xxx"]}}
+    whole = photocurrent(model, OMEGA, eta=0.1, grid=(4, 4, 2), **maps)
+    size = model.nbnd
+    pairs = [(n, m) for n in range(size) for m in range(n + 1, size)]
+    parts = [
+        photocurrent(model, OMEGA, eta=0.1, grid=(4, 4, 2), kmap_band_pairs=chosen, **maps)
+        for chosen in (pairs[::2], pairs[1::2])
+    ]
+    name = "kmap_magnetic_injection_current"
+    close(parts[0][name] + parts[1][name], whole[name], 1e-11)
+    assert np.abs(parts[0][name]).max() > 0 and np.abs(parts[1][name]).max() > 0
+    for part in parts:
+        close(part["magnetic_injection_current"], whole["magnetic_injection_current"], 1e-12)
+    for bad, message in (([(0, size)], "exceed"), ([(-1, 1)], "zero-based"), ([0, 1], "zero-based")):
+        with pytest.raises(ValueError, match=message):
+            photocurrent(model, OMEGA, eta=0.1, grid=(2, 2, 1), kmap_band_pairs=bad, **maps)
+    with pytest.raises(ValueError, match="applies to k-maps"):
+        photocurrent(model, OMEGA, eta=0.1, grid=(2, 2, 1), kmap_band_pairs=[(0, 1)])
+
+
 def test_kpoints_on_a_declared_grid_give_the_same_half_mesh():
     model = random_model(15)
     from queer.observables._sampling import kmesh

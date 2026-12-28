@@ -12,10 +12,13 @@ import pytest
 
 from queer.physics.tensor_symmetry import (
     cartesian_operations,
+    component_image,
     components,
     forbidden_residual,
     magnetic_group,
     magnetic_tensor_mask,
+    mesh_images,
+    mesh_orbits,
     rotation,
     tensor_projector,
 )
@@ -125,3 +128,71 @@ def test_operations_that_are_not_a_finite_orthogonal_group_are_refused():
         magnetic_group([(rotation([0, 0, 1], 1.0), False)])
     with pytest.raises(ValueError, match="kind"):
         tensor_projector([(np.eye(3), False)], "hall")
+
+
+HEXAGONAL = np.array([[3.0, 0, 0], [-1.5, 1.5 * np.sqrt(3), 0], [0, 0, 20.0]])
+MESH = (12, 12, 1)
+POINTS = np.stack(np.meshgrid(*(np.arange(n) for n in MESH), indexing="ij"), axis=-1).reshape(-1, 3)
+
+
+@pytest.mark.parametrize("name", ["32", "3m", "-3m", "-3'm'", "3m'"])
+def test_mesh_orbits_hold_every_point_once_and_lead_to_their_representative(name):
+    group = magnetic_group(GROUPS[name][0])
+    images = mesh_images(group, HEXAGONAL, MESH)
+    kept, size, orbit, through = mesh_orbits(POINTS, MESH, images)
+    assert size.sum() == len(POINTS) and len(kept) < len(POINTS) / 4
+    reached = np.einsum("ni,nij->nj", POINTS, images[through]) % MESH
+    np.testing.assert_array_equal(reached, POINTS[kept][orbit])
+    # The image in Cartesian k: R k, or -R k for an operation with time reversal, up to a reciprocal vector.
+    reciprocal = 2 * np.pi * np.linalg.inv(HEXAGONAL).T
+    for (matrix, antiunitary), image in zip(group, images, strict=True):
+        turned = (-1 if antiunitary else 1) * (POINTS / MESH @ reciprocal) @ np.asarray(matrix).T
+        shift = (POINTS @ image / MESH - turned @ np.linalg.inv(reciprocal))[:, :2]
+        np.testing.assert_allclose(shift, np.round(shift), atol=1e-9)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_one_point_per_orbit_sums_a_covariant_tensor_field(kind):
+    names = ["xxx", "xyy", "yxx", "yyy", "xxy", "yxy"]
+    if kind in ("cpge", "magnetic_shift_current"):
+        names = ["xxy", "yxy", "xyz", "yyz", "xxz", "yxz"]
+    group = magnetic_group(GROUPS["3m'"][0])
+    images = mesh_images(group, HEXAGONAL, MESH)
+    matrices = [component_image(operation, kind, names) for operation in group]
+    # A field T(g k) = g T(k): the group average of random values moved along each orbit.
+    raw = np.random.default_rng(3).normal(size=(len(POINTS), len(names)))
+    place = {tuple(point): row for row, point in enumerate(POINTS)}
+    field = np.zeros_like(raw)
+    for image, matrix in zip(images, matrices, strict=True):
+        rows = [place[tuple(point)] for point in POINTS @ image % MESH]
+        field[rows] += raw @ matrix.T / len(group)
+    kept, size, orbit, through = mesh_orbits(POINTS, MESH, images)
+    total = np.mean([matrix @ (size @ field[kept]) for matrix in matrices], axis=0)
+    np.testing.assert_allclose(total, field.sum(axis=0), atol=1e-12)
+    # Each operation is orthogonal on the tensor: the inverse takes the representative's value back.
+    back = np.array(
+        [np.linalg.solve(matrices[g], field[kept[o]]) for g, o in zip(through, orbit, strict=True)]
+    )
+    np.testing.assert_allclose(back, field, atol=1e-12)
+
+
+def test_component_images_are_the_tensor_rule_written_out():
+    operation = (rotation([0, 0, 1], 0.7) @ MX, True)
+    names = [f"{a}{pair}" for a in "xyz" for pair in ("xy", "xz", "yz", "xx", "yy", "zz")]
+    for kind, sign, symmetric in (("magnetic_injection_current", -1, True), ("shift_current", 1, True)):
+        tensor = np.random.default_rng(5).normal(size=(3, 3, 3))
+        tensor = tensor + tensor.swapaxes(1, 2)
+        matrix = operation[0]
+        moved = sign * np.einsum("ad,be,cf,def->abc", matrix, matrix, matrix, tensor)
+        places = [tuple("xyz".index(letter) for letter in name) for name in names]
+        values = np.array([tensor[place] for place in places])
+        expected = [moved[place] for place in places]
+        np.testing.assert_allclose(component_image(operation, kind, names) @ values, expected, atol=1e-12)
+
+
+def test_a_mesh_the_group_does_not_keep_has_no_images():
+    group = magnetic_group(GROUPS["32"][0])
+    assert mesh_images(group, HEXAGONAL, (12, 10, 1)) is None
+    assert mesh_images(group, HEXAGONAL, (12, 12, 5)) is not None
+    with pytest.raises(ValueError, match="not closed"):
+        mesh_orbits(POINTS[1:20], MESH, mesh_images(group, HEXAGONAL, MESH))

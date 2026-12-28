@@ -84,7 +84,8 @@ give their fields and units. It takes the selections, scissors and methods of
   an approximation.
 - `kmap_omegas` with `kmap_components`, such as
   `{"magnetic_injection_current": ["xxx"]}`, record each k-point's contribution at
-  those photon energies; their weighted mean is the tensor.
+  those photon energies; their weighted mean is the tensor. `kmap_band_pairs`, zero-based
+  (occupied, empty) pairs, limits the maps to those lines and the ones degenerate with them.
 
 `queer.physics.tensor_symmetry.magnetic_tensor_mask(operations, kind)` gives the
 components a magnetic point group allows, and `forbidden_residual` how far a computed

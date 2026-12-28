@@ -901,6 +901,8 @@ class PhotocurrentSettings:
     bin_width: float | None
     transition_cutoff: float | None
     kmap_omegas: np.ndarray | None
+    # The zero-based (occupied, empty) pairs the k-maps keep, None for every line.
+    kmap_band_pairs: Any = None
     # (stack index, flattened abc index, tensor, component) of each recorded k-map column.
     kmap_columns: tuple = ()
 
@@ -949,6 +951,7 @@ def photocurrent_settings(
     transition_cutoff=None,
     kmap_omegas=None,
     kmap_components=None,
+    kmap_band_pairs=None,
 ):
     """Validate the photocurrent options for the resolved ``omega`` and ``mu``; errors name the problem.
 
@@ -979,6 +982,18 @@ def photocurrent_settings(
         if np.any(kmap_omegas < 0):
             raise ValueError("kmap_omegas must be nonnegative photon energies in eV")
         columns = _kmap_columns(kmap_components)
+    elif kmap_band_pairs is not None:
+        raise ValueError("kmap_band_pairs applies to k-maps: give kmap_omegas and kmap_components")
+    if kmap_band_pairs is not None:
+        kmap_band_pairs = np.asarray(kmap_band_pairs)
+        if (
+            kmap_band_pairs.dtype.kind not in "iu"
+            or kmap_band_pairs.size == 0
+            or kmap_band_pairs.shape[1:] != (2,)
+        ):
+            raise ValueError("kmap_band_pairs must be zero-based (occupied, empty) index pairs")
+        if np.any(kmap_band_pairs < 0):
+            raise ValueError("kmap_band_pairs must be zero-based (occupied, empty) index pairs")
     if accumulation == "binned":
         bin_width = eta / 10 if bin_width is None else bin_width
         if not np.isfinite(bin_width) or bin_width <= 0:
@@ -1006,8 +1021,21 @@ def photocurrent_settings(
         bin_width=None if bin_width is None else float(bin_width),
         transition_cutoff=None if transition_cutoff is None else float(transition_cutoff),
         kmap_omegas=kmap_omegas,
+        kmap_band_pairs=kmap_band_pairs,
         kmap_columns=columns,
     )
+
+
+def _mapped_lines(data, settings, n, m):
+    """Which of the lines n -> m the k-maps keep: ``kmap_band_pairs``, with the whole blocks they touch."""
+    label = np.empty(len(data["energies"]), dtype=int)
+    for number, block in enumerate(energy_blocks(data)):
+        label[block] = number
+    if settings.kmap_band_pairs.max() >= len(label):
+        raise ValueError("kmap_band_pairs exceed the model's bands")
+    chosen = label[settings.kmap_band_pairs]
+    size = len(label)
+    return np.isin(label[n] * size + label[m], chosen[:, 0] * size + chosen[:, 1])
 
 
 def _block_levels(energy, channels, tolerance):
@@ -1036,7 +1064,8 @@ def photocurrent_point(model, k, settings):
     ``factor`` (``f_n - f_m``), ``integrands[t, abc, pair]`` in the order ``shift_current``,
     ``magnetic_injection_current``, ``magnetic_shift_current``, ``cpge`` (Angstrom^3, then eV
     Angstrom^3 for the two injection currents), ``splitting`` (the widest spread of a block's own
-    levels, eV) and the unscissored geometry ``raw``.
+    levels, eV), ``mapped`` (the lines ``kmap_band_pairs`` keeps, None for all) and the unscissored
+    geometry ``raw``.
 
     With ``P = r^b_mn r^c_nm;a`` and ``X = r^b_mn [r^c, v^a]_nm`` (``v`` the band velocity matrix
     within degenerate blocks) the integrands are ``Im P`` symmetrized and ``Re X`` symmetrized in
@@ -1104,6 +1133,7 @@ def photocurrent_point(model, k, settings):
     return {
         "energies": energy,
         "levels": levels,
+        "mapped": None if settings.kmap_band_pairs is None else _mapped_lines(raw, settings, n, m),
         "pairs": np.stack((n, m), axis=1),
         "gap": line_gap[n, m],
         "factor": factor[n, m],
@@ -1165,6 +1195,8 @@ def photocurrent_values(point, settings, frequency_batch):
 
 def _kmap_row(point, settings):
     weighted = point["integrands"] * point["factor"]
+    if point["mapped"] is not None:
+        weighted = weighted * point["mapped"]
     sums = _line_sums(settings.kmap_omegas, point["gap"], weighted, settings, len(settings.kmap_omegas))
     return np.stack([sums[:, column[0], column[1]] for column in settings.kmap_columns], axis=-1)
 
@@ -1290,6 +1322,7 @@ def photocurrent(
     transition_cutoff=None,
     kmap_omegas=None,
     kmap_components=None,
+    kmap_band_pairs=None,
     convergence_grid=None,
     sheet_axis=None,
     execution=None,
@@ -1319,7 +1352,8 @@ def photocurrent(
     the cell volume over the in-plane area, in nm times the tensor's unit. ``kmap_omegas`` with
     ``kmap_components`` (a mapping from tensor names to components such as ``"xxx"``) records
     each k-point's contribution at those photon energies (the imaginary part for ``cpge``), so
-    its weighted mean is the tensor.
+    its weighted mean is the tensor. ``kmap_band_pairs``, zero-based (occupied, empty) pairs, limits
+    the maps to those lines and the ones degenerate with them; the spectra stay whole.
     """
     if isinstance(degeneracy_tol, str):
         if degeneracy_tol != "auto":
@@ -1358,6 +1392,7 @@ def photocurrent(
         transition_cutoff=transition_cutoff,
         kmap_omegas=kmap_omegas,
         kmap_components=kmap_components,
+        kmap_band_pairs=kmap_band_pairs,
     )
     sampled_grid = grid if kpoints is None else None
     half, half_grid = _half_mesh(points, weight, sampled_grid, convergence_grid)
