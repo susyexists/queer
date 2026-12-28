@@ -236,13 +236,16 @@ def neutral_level(model: WannierModel, electrons: float, points: np.ndarray, exe
 
 
 def filling(
-    context: WannierStepContext, model: WannierModel, field: float
+    context: WannierStepContext, model: WannierModel, field: float, held: float | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The occupation arguments of :func:`photocurrent` and their report.
 
-    :func:`photocurrent` takes an absolute chemical potential; the model's energies count from its E_F.
+    ``held`` (eV) keeps the Fermi level there whatever the settings say; the report's ``info`` is then
+    still that of the film's own electrons in the field. :func:`photocurrent` takes an absolute
+    chemical potential; ``held`` and the model's energies count from its E_F.
     """
-    requested = str(context.params.driver_value("occupation", "auto")).lower()
+    requested = "auto" if held is not None else str(context.params.driver_value("occupation", "auto")).lower()
+    report: dict[str, Any]
     info = context.resolve_occupation()
     user = info.get("n_occ_source") == "user"
     level, electrons = 0.0, None
@@ -264,10 +267,13 @@ def filling(
         context.model = model
         info = context.resolve_occupation()
         context.params, context.model = given, without
+    if held is not None:
+        report = {"requested": "fermi", "info": info, "mode": "fermi", "level_eV": held, "electrons": None}
+        return {"chemical_potential": model.fermi_energy + held}, report
     occupied = info.get("n_occ")
     if requested == "bands" and not occupied:
         raise RunnerError(ERR_BAD_PARAMS, "occupation='bands' needs a gapped model or occupied_bands")
-    report: dict[str, Any] = {"requested": requested, "info": info}
+    report = {"requested": requested, "info": info}
     if requested == "bands" or (requested == "auto" and occupied and (user or not info.get("metal"))):
         assert occupied is not None
         report.update(mode="bands", occupied_bands=int(occupied))
@@ -529,6 +535,23 @@ def tensor_reports(
             report["settled"] = forbidden or change <= report["tolerance"]
         reports[name] = report
     return reports
+
+
+def error_per_change(levels: list[dict[str, Any]], reports: dict[str, dict[str, Any]]) -> float:
+    """The error a mesh keeps, as a share of what the halving that led to it changed.
+
+    Measured on the last two halvings, for the tensor that settles slowest. With fewer it is that of
+    an error in the spacing squared, 1/3.
+    """
+    if len(levels) < 3:
+        return 1 / 3
+    last, before = levels[-1]["change"], levels[-2]["change"]
+    shares = [
+        last[name] / before[name]
+        for name, report in reports.items()
+        if not report["zero_by_symmetry"] and before[name] > FLOORS[name]
+    ]
+    return min(1.0, max(shares, default=1 / 3))
 
 
 def block_tolerance(widest: float, occupation: dict[str, Any], info: dict[str, Any]) -> float:
@@ -808,6 +831,7 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             reduce=reduction is not None,
             allowed=symmetry.get("allowed"),
             meshes=[tuple(level["mesh"]) for level in levels],
+            error_share=error_per_change(levels, reports),
             deadline=started + budget if budget else None,
         )
         film_figures(run)

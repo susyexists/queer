@@ -5,9 +5,11 @@
   ``Out/photocurrent_bands.json``.
 - **Field sweep** (``photocurrent_field_range_mV_A``). At each field inside the layer the four
   spectra, the smallest gaps and the Chern number of the occupied bands, on the mesh before the
-  spectra's last one, so the step's own ``change_last_halving`` says how far it is settled. The
+  spectra's last one, and how far they moved from the mesh of half as many points. The
   fields run from the ends inwards, so a job that stops early still spans the range:
-  ``Out/photocurrent_field.json`` and ``.npz``, rewritten after every field. Where the Chern number
+  ``Out/photocurrent_field.json`` and ``.npz``, rewritten after every field. The film keeps its
+  electrons, or the Fermi level stays put (``photocurrent_field_level_meV``, or ``occupation``
+  ``fermi``): the gaps and the Chern number are then still those of its own electrons. Where that
   changes, the Berry curvature at the first field beyond: ``Out/photocurrent_berry.npz``.
 - **Spin** (``photocurrent_spin_energy_eV``). The spin of the states on a constant-energy contour:
   ``Out/photocurrent_spin.npz``. The Wannier functions are taken to keep the spin of the up and
@@ -40,6 +42,8 @@ from .results import (
     ERR_BAD_PARAMS,
     ERR_NUMERICAL,
     OUT_DIR,
+    WARN_PHOTOCURRENT_COARSE,
+    WARN_PHOTOCURRENT_LEVEL,
     WARN_PHOTOCURRENT_SPIN,
     WARN_PHOTOCURRENT_SWEEP,
     WARN_PLOT_SKIPPED,
@@ -56,6 +60,8 @@ FIELD_ARRAYS = f"{OUT_DIR}/photocurrent_field.npz"
 BERRY_FILE = f"{OUT_DIR}/photocurrent_berry.npz"
 SPIN_FILE = f"{OUT_DIR}/photocurrent_spin.npz"
 MAX_FIELDS = 101
+# The sweep's mesh is called too coarse for a field where a tensor's error is above this share of its largest value.
+SWEEP_TOLERANCE = 0.1
 # Point spacings (1/Angstrom) of the maps over the zone, and along a contour.
 GAP_SPACING_INVA = 0.01
 BERRY_SPACING_INVA = 0.02
@@ -94,6 +100,7 @@ class FilmRun:
     reduce: bool
     allowed: dict[str, list[str]] | None
     meshes: list[tuple[int, int, int]]
+    error_share: float
     deadline: float | None
     zero: WannierModel | None = None
 
@@ -123,6 +130,25 @@ def sweep_fields(params) -> list[float]:
     if count > MAX_FIELDS:
         raise RunnerError(ERR_BAD_PARAMS, f"the field sweep has {count} fields (at most {MAX_FIELDS})")
     return [1e-3 * round(low + spacing * i, 9) for i in range(count)]
+
+
+def held_level(run: FilmRun) -> float | None:
+    """The Fermi level (eV from the model's) a sweep holds; None for a film that keeps its electrons."""
+    params = run.context.params
+    above = params.get("photocurrent_field_level_meV")
+    fixed = str(params.driver_value("occupation", "auto")).lower() == "fermi"
+    if above is None:
+        return 0.0 if fixed else None
+    info = step.filling(run.context, run.model, run.field, 0.0)[1]["info"] if fixed else run.info
+    if not info.get("n_occ"):
+        run.context.record.warn(
+            WARN_PHOTOCURRENT_LEVEL,
+            "photocurrent_field_level_meV counts from the valence top in the step's own field, where the "
+            "filled bands are unknown: the sweep "
+            f"{'holds fermi_energy' if fixed else 'keeps the electrons'} instead (set occupied_bands)",
+        )
+        return 0.0 if fixed else None
+    return float(info["vbm_eV"]) + 1e-3 * float(above)
 
 
 def from_the_ends(count: int) -> list[int]:
@@ -397,39 +423,70 @@ def chern_number(run: FilmRun, model: WannierModel, occupied: int) -> dict[str, 
     return {"chern": int(round(float(flow["chern_raw"]))), "chern_converged": bool(flow["converged"])}
 
 
-def spectra_at(run: FilmRun, model: WannierModel, occupation, info, reduction, mesh, index, orbits):
-    """The four spectra of ``model`` on ``mesh``, one point per orbit when ``reduction`` is given."""
+def sweep_points(mesh: tuple[int, int, int]) -> list[np.ndarray]:
+    """The integer points of ``mesh``: those of the mesh of half as many first, where there is one."""
+    if any(n % 2 for n in mesh if n > 1):
+        return [step.new_points(mesh, True)]
+    first, second, third = (n // 2 if n > 1 else 1 for n in mesh)
+    return [2 * step.new_points((first, second, third), True), step.new_points(mesh, False)]
+
+
+def spectra_at(run: FilmRun, model: WannierModel, occupation, info, reduction, mesh, passes):
+    """The four spectra of ``model`` on ``mesh``, one point per orbit when ``reduction`` is given.
+
+    ``passes`` lists the points with their orbits; the spectra keep what the last pass changed.
+    """
     context = run.context
-    points, weights = index, None
-    if reduction is not None:
-        kept, weights = orbits[:2]
-        points = index[kept]
-    name = f"field sweep {'x'.join(map(str, mesh))}"
-    result = photocurrent(
-        model,
-        run.omega,
-        eta=run.eta,
-        kpoints=points / np.asarray(mesh),
-        weights=weights,
-        degeneracy_tol=step.block_tolerance(run.widest_block, occupation, info),
-        accumulation="binned",
-        sheet_axis=context.folded_axes[0],
-        execution=context.parallel(name, step.MATRICES_PER_K, len(points)),
-        **occupation,
-    )
-    spectra = step._Spectra(run.normal)
-    spectra.add(result, 1.0, None if reduction is None else reduction.projectors)
-    return spectra, len(points)
+    spectra, computed, total = step._Spectra(run.normal), 0, 0
+    for index, orbits in passes:
+        points, weights = index, None
+        if reduction is not None:
+            kept, weights = orbits[:2]
+            points = index[kept]
+        name = f"field sweep {'x'.join(map(str, mesh))}"
+        result = photocurrent(
+            model,
+            run.omega,
+            eta=run.eta,
+            kpoints=points / np.asarray(mesh),
+            weights=weights,
+            degeneracy_tol=step.block_tolerance(run.widest_block, occupation, info),
+            accumulation="binned",
+            sheet_axis=context.folded_axes[0],
+            execution=context.parallel(name, step.MATRICES_PER_K, len(points)),
+            **occupation,
+        )
+        computed += len(points)
+        total += len(index)
+        spectra.add(result, len(index) / total, None if reduction is None else reduction.projectors)
+    return spectra, computed
+
+
+def last_change(run: FilmRun, spectra, components) -> tuple[dict[str, float] | None, bool | None]:
+    """What the last halving did to each tensor in the plane, and whether the error it leaves is small."""
+    if spectra.change is None:
+        return None, None
+    resolved = run.omega >= run.eta - 1e-12
+    change: dict[str, float] = {}
+    settled = True
+    for name, names in components.items():
+        at = [spectra.names[name].index(text) for text in names]
+        largest, moved = (
+            float(np.abs(spectra.columns(name, source)[resolved][:, at]).max(initial=0.0))
+            for source in (None, spectra.change)
+        )
+        change[name] = float(f"{moved:.4g}")
+        error = run.error_share * moved
+        settled = settled and error <= max(SWEEP_TOLERANCE * largest, step.FLOORS[name])
+    return change, settled
 
 
 def field_sweep(run: FilmRun, fields: list[float]) -> dict[str, Any]:
     """The spectra, gaps and Chern number at every field, and the curvature beyond a transition."""
     context, record = run.context, run.context.record
-    # The step's own spectra measured how far the mesh before the last one is from it.
     mesh = run.meshes[-2] if len(run.meshes) > 1 else run.meshes[-1]
     strongest = max(fields, key=abs)
-    allowed, reduction, orbits = run.allowed, None, None
-    index = step.new_points(mesh, True)
+    allowed, reduction = run.allowed, None
     group = run.group
     if bool(run.field) != bool(strongest):
         symmetry, group = step.symmetry_block(context, run.at(strongest), strongest)
@@ -438,7 +495,9 @@ def field_sweep(run: FilmRun, fields: list[float]) -> dict[str, Any]:
         reduction = step.usable_reduction(
             context, group, {"reason": "the symmetry in the field is unknown"}, mesh
         )
-        orbits = None if reduction is None else reduction.orbits(index, mesh)
+    passes = [
+        (index, None if reduction is None else reduction.orbits(index, mesh)) for index in sweep_points(mesh)
+    ]
     plain = {name: step.component_names(spec["light"], run.normal) for name, spec in step.TENSORS.items()}
     components = {
         name: [text for text in names if step.CARTESIAN[run.normal] not in text]
@@ -449,11 +508,15 @@ def field_sweep(run: FilmRun, fields: list[float]) -> dict[str, Any]:
     report: dict[str, Any] = {
         "mesh": list(mesh),
         "computed_points": 0,
+        "error_per_change": round(run.error_share, 4),
         "requested": len(fields),
         "complete": False,
         "data_file": FIELD_FILE,
         "arrays_file": FIELD_ARRAYS,
     }
+    held = held_level(run)
+    if held is not None:
+        report["level_eV"] = held
     slowest = 0.0
     for number in from_the_ends(len(fields)):
         begun = time.time()
@@ -466,16 +529,17 @@ def field_sweep(run: FilmRun, fields: list[float]) -> dict[str, Any]:
             break
         value = fields[number]
         model = run.at(value)
-        occupation, filled = step.filling(context, model, value)
+        occupation, filled = step.filling(context, model, value, held)
         info = filled["info"]
         try:
-            spectra, computed = spectra_at(run, model, occupation, info, reduction, mesh, index, orbits)
+            spectra, computed = spectra_at(run, model, occupation, info, reduction, mesh, passes)
             row = {"field_mV_A": round(1e3 * value, 6), **_gaps(run, model, info)}
         except (ValueError, np.linalg.LinAlgError) as failure:
             raise RunnerError(
                 ERR_NUMERICAL, f"the field sweep failed at {1e3 * value:g} mV/A: {failure}"
             ) from failure
         row["filling"] = filled["mode"]
+        row["change_last_halving"], row["settled"] = last_change(run, spectra, components)
         rows[number] = row
         data[number] = {
             name: np.stack(
@@ -496,6 +560,14 @@ def field_sweep(run: FilmRun, fields: list[float]) -> dict[str, Any]:
     done = sorted(rows)
     report["fields"] = [rows[i] for i in done]
     report["complete"] = len(done) == len(fields)
+    coarse = [row["field_mV_A"] for row in report["fields"] if row["settled"] is False]
+    if coarse:
+        record.warn(
+            WARN_PHOTOCURRENT_COARSE,
+            f"the sweep's mesh is coarse at {', '.join(f'{value:g}' for value in coarse)} mV/A: a tensor is "
+            f"off by an estimated {SWEEP_TOLERANCE:.0%} of its largest value or more. Compute such a field on "
+            "its own, or raise photocurrent_max_refinements",
+        )
     report["transitions"] = transitions(report["fields"])
     report["components"] = {name: components[name][i] for name, i in chosen.items()} if done else {}
     record.add_output(FIELD_FILE, "Photocurrents against the field (data)", "data")

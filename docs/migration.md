@@ -3,17 +3,18 @@
 ## Unreleased: the photocurrents of a layer against field, gap and spin
 
 - `QUEER_WANNIER_PHOTOCURRENT` for a layer also writes the direct gap over the zone and, with a
-  field inside it, the bands without and with the field. Three new parameters, off by default, add
+  field inside it, the bands without and with the field. Four new parameters, off by default, add
   a field sweep with the spectra, gap and Chern number at each field and the Berry curvature beyond
-  a transition (`photocurrent_field_range_mV_A`, `photocurrent_field_step_mV_A`) and the spin of
-  the states at one energy (`photocurrent_spin_energy_eV`)
+  a transition (`photocurrent_field_range_mV_A`, `photocurrent_field_step_mV_A`), at a held Fermi
+  level when asked (`photocurrent_field_level_meV`), and the spin of the states at one energy
+  (`photocurrent_spin_energy_eV`)
   ([generator_services.md](generator_services.md)).
 - `photocurrent_use_symmetry` (default off) computes one k-point per orbit of the model's magnetic
   group from the second mesh on. `photocurrent_map_transitions` `edges` limits the maps to the
   lines between the band edges. The spectra without these parameters are unchanged.
 - `integration.levels` of the step gain `computed_points`, and `photocurrent.symmetry` gains
-  `reduced`. New warning codes `photocurrent_symmetry_unused`, `photocurrent_sweep_incomplete` and
-  `photocurrent_spin_skipped`.
+  `reduced`. New warning codes `photocurrent_symmetry_unused`, `photocurrent_sweep_incomplete`,
+  `photocurrent_sweep_unconverged`, `photocurrent_level_unused` and `photocurrent_spin_skipped`.
 - `photocurrent` gains `kmap_band_pairs`. New in `queer.physics.tensor_symmetry`: `mesh_images`,
   `mesh_orbits` and `component_image`.
 

@@ -1066,14 +1066,21 @@ For a layer the step also shows where the currents come from:
 - With a field, the bands along the path without it and in it: `Out/photocurrent_bands.json`.
 - `photocurrent_field_range_mV_A` with `photocurrent_field_step_mV_A` (1) sweeps the field inside
   the layer, up to 101 fields. Each gives the four spectra, the smallest direct and indirect gap
-  and the Chern number of the filled bands. They run on the mesh before the spectra's last one, so
-  `change_last_halving` is also their mesh error. The ends run first and then the midpoints: a
-  sweep that meets `time_budget_s` still spans the range and is marked
+  and the Chern number of the filled bands. They run on the mesh before the spectra's last one.
+  Each field's `change_last_halving` is what the last halving of the spacing did to its in-plane
+  spectra. The step's own next halving changed `error_per_change` times as much, so that share of
+  the change estimates the error left; `photocurrent_sweep_unconverged` names the fields where it
+  passes 10 % of a tensor's largest value, as next to a gap closing. The ends run first and then
+  the midpoints: a sweep that meets `time_budget_s` still spans the range and is marked
   `photocurrent_sweep_incomplete`. `Out/photocurrent_field.json` holds each tensor's leading
   component against field and photon energy, `Out/photocurrent_field.npz` every in-plane one.
   Beyond the first change of the Chern number `Out/photocurrent_berry.npz` maps the Berry
-  curvature. With `occupation` `fermi` the level stays at `fermi_energy` at every field, as in a
-  gated film; otherwise the film keeps its electrons.
+  curvature.
+- A swept layer keeps its electrons. `photocurrent_field_level_meV` holds the Fermi level instead,
+  that far above the valence top the layer has in the step's own field, so a field that moves
+  bands across it dopes the layer; `occupation` `fermi` holds it at `fermi_energy`. The gaps and
+  the Chern number stay those of the layer's own electrons. Where no gap says which bands are
+  filled in the step's own field, it needs `occupied_bands` (else `photocurrent_level_unused`).
 - `photocurrent_spin_energy_eV` (from E_F) gives the spin of the states on that energy's contour:
   `Out/photocurrent_spin.npz`. It takes each Wannier function to be purely up or down along z, as
   the projection it started from. The run does not enforce that, so the spin is `approximate`.

@@ -203,6 +203,8 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         # None: no sweep of the field inside a layer.
         "photocurrent_field_range_mV_A": None,
         "photocurrent_field_step_mV_A": 1.0,
+        # None: at every field of the sweep the layer keeps its electrons.
+        "photocurrent_field_level_meV": None,
         # None: no spin on a constant-energy contour.
         "photocurrent_spin_energy_eV": None,
     }
@@ -365,6 +367,7 @@ PHOTOCURRENT_KEYS = (
     "photocurrent_use_symmetry",
     "photocurrent_field_range_mV_A",
     "photocurrent_field_step_mV_A",
+    "photocurrent_field_level_meV",
     "photocurrent_spin_energy_eV",
 )
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
@@ -536,6 +539,7 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
                 "unit": "mV/Angstrom",
             },
             "photocurrent_field_step_mV_A": {"kind": "number", "min_exclusive": 0, "unit": "mV/Angstrom"},
+            "photocurrent_field_level_meV": {"kind": "number", "unit": "meV"},
             "photocurrent_spin_energy_eV": {"kind": "number", "unit": "eV"},
         },
         STEP_QGEOM: {

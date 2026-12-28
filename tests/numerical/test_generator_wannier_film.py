@@ -16,6 +16,7 @@ from queer.compat.generator import wannier_film
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK
 from queer.compat.generator.wannier_film import from_the_ends, spin_window, zone_outline
 from queer.models.wannier import WannierModel
+from queer.observables.nonlinear import photocurrent
 from queer.observables.topology import wilson_plane
 
 TRIANGULAR = np.array([[3.0, 0, 0], [-1.5, 1.5 * np.sqrt(3), 0], [0, 0, 20.0]])
@@ -173,6 +174,102 @@ def test_a_sweep_repeats_the_step_at_each_field_and_finds_the_transition(tmp_pat
     assert cells["cell_sides"].prod(axis=1).sum() == pytest.approx(1.0, abs=1e-12)
     outline = np.linalg.norm(zone_outline(cells["reciprocal"]), axis=1).max()
     assert np.linalg.norm(cells["k_cartesian"], axis=1).max() < outline * (1 + 1e-9)
+
+
+def in_field(model, field):
+    """``model`` of :func:`magnetic_layer` with ``field`` (mV/A) across its two layers."""
+    table = np.array(model.hopping_matrices)
+    home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
+    table[home] += np.diag(1e-3 * field * (np.array([7.5, 7.5, 12.5, 12.5]) - 10.0))
+    return WannierModel(model.translations, table, lattice=TRIANGULAR, centres=model.centres)
+
+
+def test_a_sweep_at_a_held_level_dopes_the_layer_and_keeps_its_own_gaps(tmp_path):
+    settings = {
+        **LAYER,
+        "photocurrent_film_field_mV_A": 30.0,
+        "photocurrent_field_range_mV_A": [30.0, 60.0],
+        "photocurrent_field_step_mV_A": 30.0,
+    }
+    found = {}
+    for name, height in (("own", None), ("held", 200.0)):
+        model = stage_layer(tmp_path / name)
+        code, document = run_step(tmp_path / name, **settings, photocurrent_field_level_meV=height)
+        assert code == EXIT_OK, document.get("error")
+        arrays = np.load(tmp_path / name / "Out" / "photocurrent_field.npz")
+        found[name] = document["photocurrent"]["field_sweep"], arrays
+    (own, neutral), (held, arrays) = found["own"], found["held"]
+    # The level counts from the valence top of the step's own field, also at the other field.
+    top = float(in_field(model, 30.0).energies(grid((90, 90, 1)))[1].max())
+    assert "level_eV" not in own and held["level_eV"] == pytest.approx(top + 0.2, abs=2e-3)
+    for row, before in zip(held["fields"], own["fields"], strict=True):
+        assert (row["filling"], before["filling"]) == ("fermi", "bands")
+        assert row["chern"] == before["chern"]
+        assert row["direct_gap_meV"] == pytest.approx(before["direct_gap_meV"], abs=1e-9)
+    names = arrays["shift_components"].tolist()
+    for number, field in enumerate((30.0, 60.0)):
+        expected = photocurrent(
+            in_field(model, field),
+            arrays["omega_eV"],
+            eta=0.1,
+            kpoints=grid(held["mesh"]),
+            chemical_potential=held["level_eV"],
+            degeneracy_tol=1e-6,
+            sheet_axis=2,
+        )["sheet_shift_current"]
+        wanted = np.stack(
+            [expected[(slice(None), *("xyz".index(x) for x in text))] for text in names], axis=1
+        )
+        size = np.abs(wanted).max()
+        assert_allclose(arrays["shift"][number], wanted, atol=5e-3 * size)
+        assert np.abs(arrays["shift"][number] - neutral["shift"][number]).max() > 0.05 * size
+
+
+def test_a_held_level_needs_to_know_the_filled_bands(tmp_path):
+    # A strong exchange leaves this layer no gap at its Fermi level.
+    settings = {**LAYER, "photocurrent_field_range_mV_A": [0.0, 30.0], "photocurrent_field_step_mV_A": 30.0}
+    settings["occupied_bands"] = None
+    stage_layer(tmp_path)
+    code, document = run_step(tmp_path, **settings, photocurrent_field_level_meV=10.0, fermi_energy=0.3)
+    assert code == EXIT_OK, document.get("error")
+    sweep = document["photocurrent"]["field_sweep"]
+    assert ("level_eV" in sweep) != ("photocurrent_level_unused" in document["warning_codes"])
+    assert "level_eV" not in sweep
+
+
+def test_a_sweep_says_what_the_last_halving_did_at_each_field(tmp_path):
+    settings = {
+        **LAYER,
+        "photocurrent_use_symmetry": True,
+        "photocurrent_tolerance_rel": 1e-9,
+        "photocurrent_field_range_mV_A": [30.0, 60.0],
+        "photocurrent_field_step_mV_A": 30.0,
+    }
+    found = {}
+    for name, refinements, broadening in (("half", 1, 100.0), ("fine", 2, 100.0), ("sharp", 2, 5.0)):
+        stage_layer(tmp_path / name)
+        limits = {"photocurrent_max_refinements": refinements, "photocurrent_broadening_meV": broadening}
+        code, document = run_step(tmp_path / name, **{**settings, **limits})
+        assert code == EXIT_OK, document.get("error")
+        arrays = np.load(tmp_path / name / "Out" / "photocurrent_field.npz")
+        found[name] = document, document["photocurrent"]["field_sweep"], arrays
+    (document, sweep, arrays), half = found["fine"], found["half"]
+    first = half[1]["mesh"]
+    assert sweep["mesh"] == [2 * n if n > 1 else 1 for n in first]
+    assert half[1]["error_per_change"] == pytest.approx(1 / 3, abs=1e-4)
+    before, last = (level["change"] for level in document["integration"]["levels"][1:])
+    assert min(abs(sweep["error_per_change"] - last[name] / before[name]) for name in PARTS) < 1e-4
+    resolved = arrays["omega_eV"] >= 0.1 - 1e-12
+    for number, row in enumerate(sweep["fields"]):
+        for tensor in PARTS:
+            moved = np.abs(arrays[tensor][number] - half[2][tensor][number])[resolved].max()
+            size = scale_of({name: {"": arrays[name][number]} for name in PARTS}, tensor)
+            assert row["change_last_halving"][tensor] == pytest.approx(float(moved), abs=float(1e-3 * size))
+    # Nothing halves an odd mesh, and one of 14 points a side cannot carry lines 5 meV wide.
+    if first[0] % 2:
+        assert all(row["change_last_halving"] is None and row["settled"] is None for row in half[1]["fields"])
+    assert "photocurrent_sweep_unconverged" in found["sharp"][0]["warning_codes"]
+    assert not all(row["settled"] for row in found["sharp"][1]["fields"])
 
 
 def test_a_sweep_that_meets_the_time_budget_keeps_what_it_has(tmp_path):
