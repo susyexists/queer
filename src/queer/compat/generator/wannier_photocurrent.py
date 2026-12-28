@@ -88,6 +88,7 @@ from .wannier_steps import WannierStepContext
 
 DATA_FILE = f"{OUT_DIR}/photocurrent.json"
 MAPS_FILE = f"{OUT_DIR}/photocurrent_maps.npz"
+SMOOTH_MAP_POINTS = 250_000  # a map of more k-points is drawn point by point
 CARTESIAN = "xyz"
 MAX_ENERGIES = 4001
 # The points of one refinement are held at once, and so are the k-resolved maps.
@@ -877,7 +878,15 @@ def write_maps(
     target.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(target, **data)
     context.record.add_output(MAPS_FILE, "k-resolved photocurrents (data)", "data")
-    plot_maps(context, data, components, map_components(data, components, allowed), energies, spectra.normal)
+    units = {name: spectra.unit(name) for name in TENSORS}
+    plot_maps(
+        context, data, components, map_components(data, components, allowed), energies, spectra.normal, units
+    )
+
+
+def unit_text(unit: str) -> str:
+    """``unit`` as a figure writes it."""
+    return unit.replace("microA", "µA").replace("^2", "²").replace("nm ", "nm·")
 
 
 def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports) -> None:
@@ -898,8 +907,7 @@ def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports)
                 )
             axis.axhline(0.0, color="#888888", linewidth=0.8)
             axis.set_xlim(omega[0], omega[-1])
-            unit = report["unit"].replace("microA", "µA").replace("^2", "²").replace("nm ", "nm·")
-            axis.set_ylabel(f"{report['label']}\n({unit})", fontsize=9)
+            axis.set_ylabel(f"{report['label']}\n({unit_text(report['unit'])})", fontsize=9)
             if report["zero_by_symmetry"]:
                 axis.text(
                     0.97, 0.95, "zero by symmetry", transform=axis.transAxes, ha="right", va="top", fontsize=8
@@ -915,10 +923,10 @@ def plot_spectra(context: WannierStepContext, omega, spectra: _Spectra, reports)
 
 
 def plot_maps(
-    context: WannierStepContext, data, components, chosen: dict[str, int], energies, normal
+    context: WannierStepContext, data, components, chosen: dict[str, int], energies, normal, units
 ) -> None:
     """``Out/photocurrent_maps.png``: each tensor's ``chosen`` component, where its weight in the zone is."""
-    figure = new_figure((3.4 * len(energies) + 0.8, 3.0 * max(len(chosen), 1)))
+    figure = new_figure((4.0 * len(energies) + 0.8, 3.0 * max(len(chosen), 1)))
     if figure is None or not chosen:
         return
     try:
@@ -939,16 +947,21 @@ def plot_maps(
                 inside = np.cumsum(weight.ravel()[ranked]) <= 0.95 * weight.sum()
                 reach = 1.2 * float(far.ravel()[ranked][inside].max(initial=0.0)) or float(far.max())
                 limit = float(np.quantile(weight[far <= reach], 0.98)) or 1.0
-                axis.pcolormesh(
-                    k[..., plane[0]],
-                    k[..., plane[1]],
-                    values,
+                shown = np.ix_(*(np.flatnonzero((far <= reach).any(axis=other)) for other in (1, 0)))
+                smooth = values[shown].size <= SMOOTH_MAP_POINTS
+                mesh = axis.pcolormesh(
+                    k[..., plane[0]][shown],
+                    k[..., plane[1]][shown],
+                    values[shown],
                     cmap="RdBu_r",
                     vmin=-limit,
                     vmax=limit,
-                    shading="nearest",
+                    shading="gouraud" if smooth else "nearest",
                     rasterized=True,
                 )
+                bar = figure.colorbar(mesh, ax=axis, extend="both", shrink=0.85)
+                bar.ax.tick_params(labelsize=7)
+                bar.set_label(unit_text(units[name]), fontsize=7)
                 axis.set(xlim=(-reach, reach), ylim=(-reach, reach))
                 axis.set_title(
                     f"{TENSORS[name]['label']} {components[name][best]}, {energy:g} eV", fontsize=8

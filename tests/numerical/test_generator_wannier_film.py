@@ -14,7 +14,7 @@ from test_generator_wannier_photocurrent import BASE, PARTS, film, grid, run_ste
 
 from queer.compat.generator import wannier_film
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK
-from queer.compat.generator.wannier_film import from_the_ends, zone_outline
+from queer.compat.generator.wannier_film import from_the_ends, spin_window, zone_outline
 from queer.models.wannier import WannierModel
 from queer.observables.topology import wilson_plane
 
@@ -206,6 +206,8 @@ def test_the_gap_map_and_edge_maps_come_from_the_edge_bands(tmp_path):
     levels = model.energies(grid((*gap["mesh"].tolist(), 1)))
     assert_allclose(gap["gap_eV"].ravel(), levels[2] - levels[1], atol=1e-8)
     # Two filled and two empty bands in pairs: the edges are every transition.
+    assert (tmp_path / "Out" / "photocurrent_maps.png").stat().st_size > 0
+    assert "plot_skipped" not in document["warning_codes"]
     edges = np.load(tmp_path / "Out" / "photocurrent_maps.npz")["magnetic_injection"]
     stage_layer(tmp_path / "all")
     run_step(tmp_path / "all", photocurrent_map_energies_eV=[0.7, 1.1], **LAYER)
@@ -230,6 +232,8 @@ def test_the_spin_on_a_contour_is_the_states_spin_in_either_order(tmp_path, orde
     assert code == EXIT_OK, document.get("error")
     report = document["photocurrent"]["spin"]
     assert report["function_order"] == order and report["approximate"] is True
+    assert (tmp_path / "Out" / "photocurrent_spin.png").stat().st_size > 0
+    assert "plot_skipped" not in document["warning_codes"]
     data = np.load(tmp_path / "Out" / "photocurrent_spin.npz")
     steps, table, centres = magnetic_layer("interleaved")
     table = np.array(table)
@@ -245,6 +249,14 @@ def test_the_spin_on_a_contour_is_the_states_spin_in_either_order(tmp_path, orde
             assert_allclose(spin, np.einsum("i,aij,j->a", state.conj(), operators, state).real, atol=1e-6)
             checked += 1
     assert checked > 3
+
+
+def test_the_spin_figure_looks_at_the_contours_closed_around_gamma():
+    angle = np.linspace(0.0, 2.0 * np.pi, 41)
+    ring = np.column_stack((np.cos(angle), np.sin(angle)))
+    pocket = np.array([3.0, 0.0]) + 0.2 * ring
+    assert spin_window([0.3 * ring, 0.1 * ring, pocket]) == pytest.approx(0.39)
+    assert spin_window([0.3 * ring[:30], pocket]) is None
 
 
 def test_a_model_without_spinors_says_why_it_has_no_spin(tmp_path):

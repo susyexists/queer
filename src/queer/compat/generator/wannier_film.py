@@ -60,6 +60,8 @@ MAX_FIELDS = 101
 GAP_SPACING_INVA = 0.01
 BERRY_SPACING_INVA = 0.02
 CONTOUR_SPACING_INVA = 0.004
+# The spin's figure: arrows over half its width, and the colours of -1/2, 0 and 1/2.
+ARROWS_PER_REACH, SPIN_COLOURS = 40, ("#1f3fa8", "#b0b0b0", "#b3141a")
 # The Berry map halves a cell's sides while it holds more than this flux (of 2 pi), at most so many times.
 BERRY_CELL_FLUX, BERRY_HALVINGS = 1e-3, 7
 # Bands kept on each side of the filling along the path.
@@ -596,8 +598,7 @@ def plot_sweep(run: FilmRun, rows, arrays, components, chosen: dict[str, int]) -
                 shading="nearest",
                 rasterized=True,
             )
-            label = unit(name).replace("microA", "µA").replace("^2", "²").replace("nm ", "nm·")
-            figure.colorbar(image, ax=axis, label=label)
+            figure.colorbar(image, ax=axis, label=step.unit_text(unit(name)))
             axis.set_xlabel("Photon energy (eV)")
             axis.set_title(f"{step.TENSORS[name]['label']} {components[name][at]}", fontsize=9)
         axes[0].set_ylabel("Field inside the layer (mV/Å)")
@@ -826,6 +827,16 @@ def spin_of_states(model: WannierModel, k, bands, up, down, tolerance: float, ex
     return spin
 
 
+def spin_window(lines: list[np.ndarray]) -> float | None:
+    """How far a figure of these contours (Cartesian) looks: over the closed ones around Gamma, else the zone."""
+    reach = 0.0
+    for line in lines:
+        angle = np.unwrap(np.arctan2(line[:, 1], line[:, 0]))
+        if abs(abs(angle[-1] - angle[0]) - 2.0 * np.pi) < 1e-3:
+            reach = max(reach, float(np.abs(line).max()))
+    return 1.3 * reach or None
+
+
 def spin_contours(run: FilmRun, energy: float) -> dict[str, Any]:
     """The spin along the contours of ``energy`` (eV from E_F)."""
     context = run.context
@@ -873,29 +884,35 @@ def spin_contours(run: FilmRun, energy: float) -> dict[str, Any]:
     )
 
     def draw(figure) -> None:
-        axis = figure.subplots()
-        plane = [i for i in range(3) if i != run.normal]
-        for i in range(len(lines)):
-            own = cartesian[number == i]
-            axis.plot(own[:, 0], own[:, 1], color="#222222", linewidth=0.7)
-        every = max(len(cartesian) // 500, 1)
-        chosen = slice(None, None, every)
-        arrows = axis.quiver(
-            *cartesian[chosen].T,
-            spin[chosen, plane[0]],
-            spin[chosen, plane[1]],
-            spin[chosen, run.normal],
-            cmap="RdBu_r",
-            clim=(-0.5, 0.5),
-            angles="xy",
-            width=0.003,
-            scale=8.0,
-        )
-        reach = 1.25 * float(np.abs(cartesian).max())
-        axis.set(xlim=(-reach, reach), ylim=(-reach, reach), aspect="equal")
-        axis.set_xlabel(f"k$_{step.CARTESIAN[plane[0]]}$ (1/Å)")
-        axis.set_ylabel(f"k$_{step.CARTESIAN[plane[1]]}$ (1/Å)")
-        figure.colorbar(arrows, ax=axis, label=f"S$_{step.CARTESIAN[run.normal]}$ (ħ)")
+        from matplotlib.colors import LinearSegmentedColormap
 
-    drawn(run, "photocurrent_spin.png", f"Spin at {energy:g} eV", (6, 5), draw)
+        own_lines = [cartesian[number == i] for i in range(len(lines))]
+        reach = spin_window(own_lines) or 1.03 * float(np.abs(zone_outline(basis)).max())
+        every = max(round(reach / ARROWS_PER_REACH / CONTOUR_SPACING_INVA), 1)
+        plane = [i for i in range(3) if i != run.normal]
+        colours = LinearSegmentedColormap.from_list("spin", SPIN_COLOURS)
+        axes = figure.subplots(1, 2, sharex=True, sharey=True)
+        panels = ((1.0, "as calculated"), (-1.0, "magnetic order reversed"))
+        for axis, (sign, label) in zip(axes, panels, strict=True):
+            zone_axes(axis, run, reach)
+            for shift in np.array([(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)]) @ basis:
+                for i, line in enumerate(own_lines):
+                    own = sign * line + shift
+                    if np.abs(own).max(axis=1).min() > reach:
+                        continue
+                    axis.plot(own[:, 0], own[:, 1], color="#222222", linewidth=0.7)
+                    arrows = axis.quiver(
+                        *own[::every].T,
+                        *(sign * spin[number == i][::every][:, [*plane, run.normal]]).T,
+                        cmap=colours,
+                        clim=(-0.5, 0.5),
+                        width=0.003,
+                        scale=5.0,
+                    )
+            axis.set_title(label, fontsize=9)
+        axes[1].set_ylabel("")
+        figure.tight_layout()
+        figure.colorbar(arrows, ax=axes, label=f"S$_{step.CARTESIAN[run.normal]}$ (ħ)", shrink=0.85)
+
+    drawn(run, "photocurrent_spin.png", f"Spin at {energy:g} eV", (10, 4.8), draw)
     return report

@@ -1078,7 +1078,8 @@ For a layer the step also shows where the currents come from:
   `Out/photocurrent_spin.npz`. It takes each Wannier function to be purely up or down along z, as
   the projection it started from. The run does not enforce that, so the spin is `approximate`.
 - The reversed magnetic order needs no run of its own: its `shift` and `injection` are the same and
-  its magnetic pair changes sign, each map at -k.
+  its magnetic pair changes sign, each map at -k. Its spin is the opposite one at -k, which
+  `Out/photocurrent_spin.png` draws beside the calculated order.
 
 The `photocurrent` block holds each tensor's largest value, the peak of every component, the
 change of the last halving and the verdict; `integration` lists every mesh. The spectra are in
