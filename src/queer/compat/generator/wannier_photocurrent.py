@@ -20,10 +20,11 @@ sigma_NSC, eta_MIC, i sigma_MSC and i eta_NIC.
 - **Films.** Current flows in the plane, and values are sheet values. Along the normal the position
   is the Wannier centre alone: Wannier90's finite difference over the whole cell height gives no
   off-diagonal element there. Components with light along the normal are marked ``approximate``.
-  ``photocurrent_film_field_mV_A`` adds |e| E z on those centres: a field inside the film, not the
-  outside one it screens.
-- **Filling.** ``occupation`` ``auto`` fills the bands below a gap and uses E_F in a metal. A field
-  keeps the electrons of the film without it. ``fermi`` holds the level at ``fermi_energy``.
+- **Fields.** The step adds none: a film in a field is the model of a DFT run in that field, which
+  holds the screened potential. ``dft_field_eV_A`` names the run's field. It is reported, and it
+  rules out the operations that turn the film over.
+- **Filling.** ``occupation`` ``auto`` fills the bands below a gap and uses E_F in a metal.
+  ``fermi`` holds the level at ``fermi_energy``.
 - **Lines.** Lorentzians of half width ``photocurrent_broadening_meV``, with the antiresonant ones.
   Levels closer than ``photocurrent_degeneracy_tol_meV`` (half the broadening when unset) are one
   block, never across the gap.
@@ -97,8 +98,6 @@ MAX_MAP_POINTS = 4_000_000
 # Matrices of n_orb^2 a k-point holds at once: H, positions and their first and second derivatives.
 MATRICES_PER_K = 48
 TIME_MARGIN = 1.2
-# The mesh that fixes a metallic film's level in a field, as many points per Angstrom^-1.
-LEVEL_SPACING_INVA = 0.01
 # The mesh that tells whether a band edge is a pair of bands throughout the zone.
 EDGE_SPACING_INVA = 0.05
 # A peak below this share of its tensor's largest value is not listed.
@@ -171,36 +170,28 @@ def film_normal(context: WannierStepContext) -> int | None:
     return axis
 
 
-def step_model(
-    context: WannierStepContext, normal: int | None, field: float
-) -> tuple[WannierModel, dict[str, Any]]:
+def step_model(context: WannierStepContext, normal: int | None) -> tuple[WannierModel, dict[str, Any]]:
     """The model the step integrates, its functions at their Wannier centres, and the position report.
 
-    Across a layer the position is the centre alone, unwrapped over the vacuum, and ``field``
-    (V/Angstrom along the normal) adds |e| E z on it, z counted from the middle of the layer.
+    Across a layer the position is the centre alone, unwrapped over the vacuum.
     """
     model, report = hall_model(context)
     centres = np.array(context.centres, dtype=float)
     positions = model.position_matrices
-    hopping = model.hopping_matrices
     if normal is None and model.centres is not None and np.array_equal(centres, model.centres):
         return model, report
     positions = None if positions is None else np.array(positions)
-    hopping = np.array(hopping)
     if normal is not None:
         centres[:, normal] = unwrap_centres(centres, context.lattice, context.folded_axes)[:, normal]
-        height = centres[:, normal]
-        home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
-        diagonal = np.arange(model.nbnd)
         if positions is not None:
+            home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
+            diagonal = np.arange(model.nbnd)
             positions[..., normal] = 0.0
-            positions[home, diagonal, diagonal, normal] = height
-        if field:
-            hopping[home, diagonal, diagonal] += field * (height - 0.5 * (height.min() + height.max()))
+            positions[home, diagonal, diagonal, normal] = centres[:, normal]
         report = {**report, "along_normal": "wannier90_centres"}
     moved = WannierModel(
         model.translations,
-        hopping,
+        model.hopping_matrices,
         lattice=model.lattice,
         centres=centres,
         position=positions,
@@ -209,83 +200,30 @@ def step_model(
     return moved, report
 
 
-def in_field(model: WannierModel, normal: int, field: float) -> WannierModel:
-    """``model`` of :func:`step_model` without a field, with ``field`` (V/Angstrom) inside the layer."""
-    if not field:
-        return model
-    height = np.asarray(model.centres, dtype=float)[:, normal]
-    home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
-    diagonal = np.arange(model.nbnd)
-    hopping = np.array(model.hopping_matrices)
-    hopping[home, diagonal, diagonal] += field * (height - 0.5 * (height.min() + height.max()))
-    return WannierModel(
-        model.translations,
-        hopping,
-        lattice=model.lattice,
-        centres=model.centres,
-        position=model.position_matrices,
-        fermi_energy=model.fermi_energy,
-    )
-
-
-def neutral_level(model: WannierModel, electrons: float, points: np.ndarray, execution) -> float:
-    """The level (eV, against the model's E_F) below which ``points`` hold ``electrons`` per cell."""
-    levels = np.sort(np.ravel(model.energies(points, execution=execution)))
-    count = min(max(round(electrons * len(points)), 1), len(levels) - 1)
-    return float(0.5 * (levels[count - 1] + levels[count]))
-
-
-def filling(
-    context: WannierStepContext, model: WannierModel, field: float, held: float | None = None
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The occupation arguments of :func:`photocurrent` and their report.
-
-    ``held`` (eV) keeps the Fermi level there whatever the settings say; the report's ``info`` is then
-    still that of the film's own electrons in the field. :func:`photocurrent` takes an absolute
-    chemical potential; ``held`` and the model's energies count from its E_F.
-    """
-    requested = "auto" if held is not None else str(context.params.driver_value("occupation", "auto")).lower()
-    report: dict[str, Any]
+def filling(context: WannierStepContext, model: WannierModel) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The occupation arguments of :func:`photocurrent`, whose chemical potential is absolute, and their report."""
+    requested = str(context.params.driver_value("occupation", "auto")).lower()
     info = context.resolve_occupation()
-    user = info.get("n_occ_source") == "user"
-    level, electrons = 0.0, None
-    if field and requested != "fermi":
-        # The field moves the levels, not the electrons: their number is that of the film without it.
-        count = info.get("n_occ")
-        mesh = uniform_mesh(list(first_mesh(context, LEVEL_SPACING_INVA)), context.periodic)
-        options = context.parallel("neutral level", 2, len(mesh))
-        if count is None:
-            levels = context.model.energies(mesh, execution=options)
-            electrons = float(np.count_nonzero(levels < 0.0)) / len(mesh)
-        else:
-            electrons = float(count)
-        level = neutral_level(model, electrons, mesh, options)
-        given, without = context.params, context.model
-        if count is not None:
-            values = MappingProxyType({**given.values, "occupied_bands": int(count)})
-            context.params = WannierStepParameters(given.step, given.counterpart, values)
-        context.model = model
-        info = context.resolve_occupation()
-        context.params, context.model = given, without
-    if held is not None:
-        report = {"requested": "fermi", "info": info, "mode": "fermi", "level_eV": held, "electrons": None}
-        return {"chemical_potential": model.fermi_energy + held}, report
-    occupied = info.get("n_occ")
+    occupied, user = info.get("n_occ"), info.get("n_occ_source") == "user"
     if requested == "bands" and not occupied:
         raise RunnerError(ERR_BAD_PARAMS, "occupation='bands' needs a gapped model or occupied_bands")
-    report = {"requested": requested, "info": info}
+    report: dict[str, Any] = {"requested": requested, "info": info}
     if requested == "bands" or (requested == "auto" and occupied and (user or not info.get("metal"))):
         assert occupied is not None
         report.update(mode="bands", occupied_bands=int(occupied))
         return {"occupied_bands": int(occupied)}, report
-    report.update(mode="fermi", level_eV=level, electrons=electrons)
-    return {"chemical_potential": model.fermi_energy + level}, report
+    report.update(mode="fermi", level_eV=0.0)
+    return {"chemical_potential": model.fermi_energy}, report
 
 
 def symmetry_block(
-    context: WannierStepContext, model: WannierModel, field: float
+    context: WannierStepContext, model: WannierModel, field: float | None
 ) -> tuple[dict[str, Any], list[tuple[np.ndarray, bool]] | None]:
-    """The magnetic operations of ``model``'s levels at the run's own k-points, or why they are unknown."""
+    """The magnetic operations of ``model``'s levels at the run's own k-points, or why they are unknown.
+
+    ``field`` is that of the model's DFT run along a layer's normal: a weak one moves the levels less
+    than the tolerance, and still no operation that turns the layer over is a symmetry.
+    """
 
     def unknown(reason: str) -> tuple[dict[str, Any], None]:
         return {"operations": None, "reason": reason}, None
@@ -537,23 +475,6 @@ def tensor_reports(
     return reports
 
 
-def error_per_change(levels: list[dict[str, Any]], reports: dict[str, dict[str, Any]]) -> float:
-    """The error a mesh keeps, as a share of what the halving that led to it changed.
-
-    Measured on the last two halvings, for the tensor that settles slowest. With fewer it is that of
-    an error in the spacing squared, 1/3.
-    """
-    if len(levels) < 3:
-        return 1 / 3
-    last, before = levels[-1]["change"], levels[-2]["change"]
-    shares = [
-        last[name] / before[name]
-        for name, report in reports.items()
-        if not report["zero_by_symmetry"] and before[name] > FLOORS[name]
-    ]
-    return min(1.0, max(shares, default=1 / 3))
-
-
 def block_tolerance(widest: float, occupation: dict[str, Any], info: dict[str, Any]) -> float:
     """The degeneracy tolerance (eV): ``widest``, but never enough to join bands across the gap."""
     if "occupied_bands" not in occupation:
@@ -622,13 +543,11 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
     if not resolved.any():
         raise RunnerError(ERR_BAD_PARAMS, "every photon energy lies below photocurrent_broadening_meV")
     normal = film_normal(context)
-    field = 1e-3 * float(params.get("photocurrent_film_field_mV_A", 0.0))
+    field = params.get("dft_field_eV_A")
     map_energies = params.get("photocurrent_map_energies_eV")
-    if normal is None and (field or map_energies):
+    if normal is None and map_energies:
         raise RunnerError(
-            ERR_BAD_PARAMS,
-            "photocurrent_film_field_mV_A and photocurrent_map_energies_eV need a model periodic in two "
-            "directions",
+            ERR_BAD_PARAMS, "photocurrent_map_energies_eV needs a model periodic in two directions"
         )
     if not context.spinors:
         record.warn(
@@ -637,13 +556,13 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             "collinear crystal keeps time reversal, so its magnetic shift and injection currents vanish, and "
             "the values are those of one spin channel",
         )
-    model, position = step_model(context, normal, field)
+    model, position = step_model(context, normal)
     if position["mode"] == "full":
         note = FULL_NOTE + ("" if normal is None else FILM_NOTE)
         context.results["model"]["approximation"] = note
         record.results["approximation"] = note
     symmetry, group = symmetry_block(context, model, field)
-    occupation, filled = filling(context, model, field)
+    occupation, filled = filling(context, model)
     info = filled["info"]
     limit = window_limit(context, info)
     if limit is not None and omega[-1] > limit + 1e-9:
@@ -782,7 +701,7 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
         "reason": reason,
         "dimension": len(context.periodic),
         "film_normal": None if normal is None else CARTESIAN[normal],
-        "film_field_mV_A": 1e3 * field,
+        "dft_field_eV_A": field,
         "photon_range_eV": [float(omega[0]), float(omega[-1])],
         "photon_step_eV": float(omega[1] - omega[0]) if len(omega) > 1 else None,
         "broadening_meV": 1e3 * eta,
@@ -821,18 +740,9 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             context=context,
             model=model,
             normal=normal,
-            field=field,
-            omega=omega,
-            eta=eta,
             widest_block=widest_block,
             occupation=occupation,
             info=info,
-            group=group,
-            reduce=reduction is not None,
-            allowed=symmetry.get("allowed"),
-            meshes=[tuple(level["mesh"]) for level in levels],
-            error_share=error_per_change(levels, reports),
-            deadline=started + budget if budget else None,
         )
         film_figures(run)
 

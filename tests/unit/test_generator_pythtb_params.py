@@ -60,7 +60,7 @@ def bad_params(params, step=None):
 def test_defaults_and_key_sets_are_the_drivers(generator_core):
     core = generator_core
     queer_only = {key for keys in QUEER_PARAM_KEYS.values() for key in keys}
-    queer_only |= set(API_PARAM_KEYS["QUEER_LZ_HALL"])
+    queer_only |= set(API_PARAM_KEYS["QUEER_LZ_HALL"]) | set(API_PARAM_KEYS["QUEER_WANNIER_PHOTOCURRENT"])
     for key, value in DEFAULT_PARAMS.items():
         if key in queer_only:
             continue

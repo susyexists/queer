@@ -1,9 +1,8 @@
 """QUEER_WANNIER_PHOTOCURRENT: shift and injection currents of a Generator Wannier model.
 
 The numbers are the library's, in the step's one convention, summed over nested meshes that
-must add up to the last one. A field inside a film is the same model with |e| E z in it, the
-symmetry block is held to models that keep PT or time reversal exactly, and a mesh that has
-not settled says so.
+must add up to the last one. The symmetry block is held to models that keep PT or time reversal
+exactly, and a mesh that has not settled says so.
 """
 
 import json
@@ -109,8 +108,8 @@ def film(seed=11):
     return model, centres, raw
 
 
-def film_model(job, raw, centres, field=0.0, fermi=0.0):
-    """The film as the step builds it: the centre alone along the normal, |e| E z with z from its middle."""
+def film_model(job, raw, centres):
+    """The film as the step builds it: the centre alone along the normal."""
     order = np.lexsort(job.translations.T[::-1])
     translations, hopping = job.driver_table()
     positions = np.array(hermitian_part(translations, np.asarray(raw)[order])[0])
@@ -118,11 +117,7 @@ def film_model(job, raw, centres, field=0.0, fermi=0.0):
     n = np.arange(len(centres))
     positions[..., 2] = 0
     positions[home, n, n, 2] = centres[:, 2]
-    hopping = np.array(hopping)
-    hopping[home, n, n] += field * (centres[:, 2] - centres[:, 2].mean())
-    return WannierModel(
-        translations, hopping, lattice=job.lattice, centres=centres, position=positions, fermi_energy=fermi
-    )
+    return WannierModel(translations, hopping, lattice=job.lattice, centres=centres, position=positions)
 
 
 def test_nested_meshes_add_up_to_the_librarys_tensors_in_one_convention(tmp_path):
@@ -205,8 +200,7 @@ def test_the_level_of_a_metal_is_the_absolute_fermi_energy(tmp_path):
             assert_allclose(values, neutral[name][component], rtol=1e-5, atol=1e-12)
 
 
-@pytest.mark.parametrize("field", [0.0, 60.0])
-def test_a_film_carries_sheet_currents_in_its_plane_and_a_field_across_it(tmp_path, field):
+def test_a_film_carries_sheet_currents_in_its_plane(tmp_path):
     model, centres, raw = film()
     # Wannier90 wraps the centres: the lower function is written on the far side of the vacuum.
     written = centres + np.array([[0, 0, model.lattice[2, 2]], [0, 0, 0]])
@@ -214,12 +208,10 @@ def test_a_film_carries_sheet_currents_in_its_plane_and_a_field_across_it(tmp_pa
     home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
     wrapped[home, 0, 0, 2] = written[0, 2]
     job = stage(tmp_path, model.translations, model.hopping_matrices, model.lattice, written, wrapped)
-    code, document = run_step(
-        tmp_path, photocurrent_film_field_mV_A=field, photocurrent_map_energies_eV=[1.0, 2.0]
-    )
+    code, document = run_step(tmp_path, photocurrent_map_energies_eV=[1.0, 2.0])
     assert code == EXIT_OK, document.get("error")
     block = document["photocurrent"]
-    assert block["dimension"] == 2 and block["film_normal"] == "z" and block["film_field_mV_A"] == field
+    assert block["dimension"] == 2 and block["film_normal"] == "z" and block["dft_field_eV_A"] is None
     assert (
         block["filling"]["occupied_bands"] == 1 and block["position"]["along_normal"] == "wannier90_centres"
     )
@@ -227,7 +219,7 @@ def test_a_film_carries_sheet_currents_in_its_plane_and_a_field_across_it(tmp_pa
     mesh = document["integration"]["mesh"]
     assert mesh[2] == 1
     expected = photocurrent(
-        film_model(job, wrapped, centres, 1e-3 * field),
+        film_model(job, wrapped, centres),
         OMEGA,
         kpoints=grid(mesh),
         eta=0.2,
@@ -268,45 +260,6 @@ def test_the_map_figure_draws_the_component_that_carries_the_current():
     equal = {"shift": np.ones((4, 4, 1, 3)) * [1, -1.001, 0.999]}
     assert map_components(equal, {"shift": ["xxy", "yxx", "yyy"]}, None) == {"shift": 2}
     assert map_components(equal, {"shift": ["xxy", "yxx", "xyx"]}, None) == {"shift": 0}
-
-
-def test_a_field_that_closes_the_gap_keeps_the_electrons(tmp_path):
-    # Two layers of one dispersion 1.2 eV wide, 1.4 eV apart in energy and 5 A in height.
-    steps = [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (1, 1, 0), (-1, -1, 0)]
-    hopping = np.array([t * np.eye(2, dtype=complex) for t in (0, 0.15, 0.15, 0.15, 0.15, 0.03, 0.03)])
-    hopping[0] = [[-0.7, 0.05], [0.05, 0.7]]
-    hopping[1] += np.array([[0, 0.03j], [0.01, 0]])
-    hopping[2] += np.array([[0, 0.01], [-0.03j, 0]])
-    lattice, centres = np.diag([3.0, 3.0, 20.0]), np.array([[0.4, 0.2, 7.0], [1.3, 0.9, 2.0]])
-    stage(tmp_path, steps, hopping, lattice, centres)
-    code, document = run_step(tmp_path)
-    assert code == EXIT_OK and document["photocurrent"]["filling"]["mode"] == "bands"
-    code, document = run_step(tmp_path, photocurrent_film_field_mV_A=100.0)
-    assert code == EXIT_OK, document.get("error")
-    filling = document["photocurrent"]["filling"]
-    assert filling["mode"] == "fermi" and filling["electrons"] == 1.0 and filling["info"]["metal"] is True
-    # The upper layer, lower in energy, rises by 0.25 eV and the other falls: the bands overlap.
-    table = np.array(hopping)
-    table[0] += np.diag([0.25, -0.25])
-    model = WannierModel(steps, table, lattice=lattice, centres=centres)
-    levels = np.sort(np.ravel(model.energies(grid((400, 400, 1)))))
-    assert filling["level_eV"] == pytest.approx(levels[400 * 400], abs=2e-3) and filling["level_eV"] != 0
-    expected = photocurrent(
-        model,
-        OMEGA,
-        kpoints=grid(document["integration"]["mesh"]),
-        eta=0.2,
-        chemical_potential=filling["level_eV"],
-        degeneracy_tol=0.1,
-        accumulation="binned",
-        sheet_axis=2,
-    )
-    values = spectra(tmp_path)[1]["shift"]
-    reference = expected["sheet_shift_current"]
-    for component, spectrum in values.items():
-        assert_allclose(
-            spectrum, reference[(slice(None), *index(component))], atol=1e-5 * abs(reference).max()
-        )
 
 
 @pytest.mark.parametrize(
@@ -371,7 +324,6 @@ def test_a_mesh_that_has_not_settled_says_so(tmp_path):
     [
         ({"photocurrent_energy_step_meV": 0.5}, "at most 4001"),
         ({"photocurrent_energy_range_eV": [0.0, 0.1]}, "photocurrent_broadening_meV"),
-        ({"photocurrent_film_field_mV_A": 5.0}, "periodic in two directions"),
         ({"photocurrent_map_energies_eV": [0.5, 1.0]}, "periodic in two directions"),
         ({"photocurrent_mesh_spacing_invA": 0.005}, "photocurrent_mesh_spacing_invA"),
         ({"occupation": "bands", "fermi_energy": 0.4}, "occupied_bands"),

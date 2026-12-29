@@ -194,19 +194,15 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "photocurrent_mesh_spacing_invA": 0.06,
         "photocurrent_max_refinements": 4,
         "photocurrent_tolerance_rel": 0.02,
-        "photocurrent_film_field_mV_A": 0.0,
         # None: no k-resolved maps.
         "photocurrent_map_energies_eV": None,
         "photocurrent_map_transitions": "all",
         # Off: every point of every mesh. On: one point per orbit of the model's own magnetic group.
         "photocurrent_use_symmetry": False,
-        # None: no sweep of the field inside a layer.
-        "photocurrent_field_range_mV_A": None,
-        "photocurrent_field_step_mV_A": 1.0,
-        # None: at every field of the sweep the layer keeps its electrons.
-        "photocurrent_field_level_meV": None,
         # None: no spin on a constant-energy contour.
         "photocurrent_spin_energy_eV": None,
+        # The field of the model's own DFT run along a layer's normal; None: not told.
+        "dft_field_eV_A": None,
     }
 )
 
@@ -300,6 +296,7 @@ STEP_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 API_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         STEP_LZ_HALL: ("lz_origin_frac", "lz_window_invA"),
+        STEP_WANNIER_PHOTOCURRENT: ("dft_field_eV_A",),
         STEP_QGEOM: (
             "occupation_mesh",
             "edge_resolution_meV",
@@ -361,13 +358,9 @@ PHOTOCURRENT_KEYS = (
     "photocurrent_mesh_spacing_invA",
     "photocurrent_max_refinements",
     "photocurrent_tolerance_rel",
-    "photocurrent_film_field_mV_A",
     "photocurrent_map_energies_eV",
     "photocurrent_map_transitions",
     "photocurrent_use_symmetry",
-    "photocurrent_field_range_mV_A",
-    "photocurrent_field_step_mV_A",
-    "photocurrent_field_level_meV",
     "photocurrent_spin_energy_eV",
 )
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
@@ -515,12 +508,6 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             },
             "photocurrent_max_refinements": {"kind": "integer", "min": 1, "max": 8},
             "photocurrent_tolerance_rel": {"kind": "number", "min": 0, "max": 1},
-            "photocurrent_film_field_mV_A": {
-                "kind": "number",
-                "min": -200,
-                "max": 200,
-                "unit": "mV/Angstrom",
-            },
             "photocurrent_map_energies_eV": {
                 "kind": "float_vector",
                 "shape": 2,
@@ -530,16 +517,6 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             },
             "photocurrent_map_transitions": {"kind": "select", "options": ("all", "edges")},
             "photocurrent_use_symmetry": {"kind": "boolean"},
-            "photocurrent_field_range_mV_A": {
-                "kind": "float_vector",
-                "shape": 2,
-                "ordered": True,
-                "min": -200,
-                "max": 200,
-                "unit": "mV/Angstrom",
-            },
-            "photocurrent_field_step_mV_A": {"kind": "number", "min_exclusive": 0, "unit": "mV/Angstrom"},
-            "photocurrent_field_level_meV": {"kind": "number", "unit": "meV"},
             "photocurrent_spin_energy_eV": {"kind": "number", "unit": "eV"},
         },
         STEP_QGEOM: {
@@ -761,7 +738,7 @@ def _special(key: str, value: Any) -> Any:
         return _coerce({"kind": "integer", "min": 1}, value)
     if key in ("edge_resolution_meV", "qgeom_gap_floor_meV"):
         return _coerce({"kind": "number", "min": 0}, value)
-    if key == "path_mu_meV":
+    if key in ("path_mu_meV", "dft_field_eV_A"):
         return _number(value)
     if key == "qgeom_time_stop":
         return _coerce({"kind": "boolean"}, value)
