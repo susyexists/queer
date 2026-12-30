@@ -68,3 +68,12 @@ def generator_core():
 def generator_qgeom():
     """The Generator's ``pythtb_qgeom`` kernel, as copied into ``tests/oracles``."""
     return load_oracle("generator_pythtb_qgeom")
+
+
+@pytest.fixture
+def coarse_berry_map(monkeypatch):
+    """A quick curvature map of a layer, for tests that look at something else."""
+    from queer.compat.generator import wannier_film
+
+    monkeypatch.setattr(wannier_film, "BERRY_SPACING_INVA", 0.5)
+    monkeypatch.setattr(wannier_film, "BERRY_HALVINGS", 0)

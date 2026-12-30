@@ -1,5 +1,21 @@
 # Migration notes
 
+## QUEER 1.11.0: a layer's electric field comes with its model
+
+- `QUEER_WANNIER_PHOTOCURRENT` no longer adds an electric field to a model. The parameters
+  `photocurrent_film_field_mV_A`, `photocurrent_field_range_mV_A`, `photocurrent_field_step_mV_A`
+  and `photocurrent_field_level_meV` are gone and are refused as unknown. A layer in a field is the
+  Wannier model of a DFT run in that field: run the step once per field's model.
+- New parameter `dft_field_eV_A`: the field of the model's own DFT run along the layer's normal. The
+  step reports it and excludes the operations that turn the layer over; no level changes.
+- In the `photocurrent` block `dft_field_eV_A` replaces `film_field_mV_A`, and `topology` (the gaps,
+  the Chern number and, where it is not zero, the Berry curvature of the given model) replaces
+  `field_sweep`. `Out/photocurrent_bands.json` holds the model's own bands, one list per band, for
+  every layer. `Out/photocurrent_field.json`, `.npz` and their figures are no longer written, and
+  the warning codes `photocurrent_sweep_incomplete`, `photocurrent_sweep_unconverged` and
+  `photocurrent_level_unused` are gone.
+- The results of a model without an added field are unchanged.
+
 ## QUEER 1.10.0: the photocurrents of a layer against field, gap and spin
 
 - `QUEER_WANNIER_PHOTOCURRENT` for a layer also writes the direct gap over the zone and, with a

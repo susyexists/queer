@@ -1,8 +1,8 @@
-"""The layer figures of QUEER_WANNIER_PHOTOCURRENT: symmetry-reduced meshes, field sweep, gap, bands, spin.
+"""The layer figures of QUEER_WANNIER_PHOTOCURRENT: symmetry-reduced meshes, gap, bands, topology, spin.
 
-A reduced mesh must give the spectra and maps of the full one, a sweep must repeat at each field
-what the step computes at that field alone, and the Chern number and the spin are held to models
-where both are known.
+A reduced mesh must give the spectra and maps of the full one, and the Chern number and the spin are
+held to models where both are known. A layer in a field is a model with the field in it, as a DFT run
+in that field leaves it: the step is only told the field, which must change no number.
 """
 
 import json
@@ -14,9 +14,8 @@ from test_generator_wannier_photocurrent import BASE, PARTS, film, grid, run_ste
 
 from queer.compat.generator import wannier_film
 from queer.compat.generator.results import EXIT_FAILED, EXIT_OK
-from queer.compat.generator.wannier_film import from_the_ends, spin_window, zone_outline
+from queer.compat.generator.wannier_film import spin_window, zone_outline
 from queer.models.wannier import WannierModel
-from queer.observables.nonlinear import photocurrent
 from queer.observables.topology import wilson_plane
 
 TRIANGULAR = np.array([[3.0, 0, 0], [-1.5, 1.5 * np.sqrt(3), 0], [0, 0, 20.0]])
@@ -68,8 +67,10 @@ def magnetic_layer(order="interleaved", exchange=0.1):
     return steps, table, centres
 
 
-def stage_layer(directory, order="interleaved", **kwargs):
+def stage_layer(directory, order="interleaved", field=0.0, **kwargs):
+    """Stage :func:`magnetic_layer` with the potential step of ``field`` (mV/A) between its two layers."""
     steps, table, centres = magnetic_layer(order, **kwargs)
+    table[0] += np.diag(1e-3 * field * (centres[:, 2] - 10.0))
     atoms = (("Mn", (0.0, 0.0, 7.5)), ("Mn", (0.0, 0.0, 12.5)))
     stage(directory, steps, table, TRIANGULAR, centres, atoms=atoms, mp_grid=(6, 6, 1))
     return WannierModel(steps, table, lattice=TRIANGULAR, centres=centres)
@@ -85,10 +86,10 @@ LAYER = {
 
 @pytest.mark.parametrize("field, order", [(0.0, 12), (20.0, 6)])
 def test_one_point_per_orbit_gives_the_spectra_and_maps_of_the_full_mesh(tmp_path, field, order):
-    settings = {**LAYER, "photocurrent_film_field_mV_A": field, "photocurrent_map_energies_eV": [0.7, 1.1]}
+    settings = {**LAYER, "dft_field_eV_A": 1e-3 * field, "photocurrent_map_energies_eV": [0.7, 1.1]}
     found = {}
     for name, reduced in (("full", False), ("reduced", True)):
-        stage_layer(tmp_path / name)
+        stage_layer(tmp_path / name, field=field)
         code, document = run_step(tmp_path / name, photocurrent_use_symmetry=reduced, **settings)
         assert code == EXIT_OK, document.get("error")
         found[name] = document
@@ -125,172 +126,74 @@ def scale_of(values, tensor):
     return max(1e-3, *(np.abs(line).max() for line in lines))
 
 
-def test_a_sweep_repeats_the_step_at_each_field_and_finds_the_transition(tmp_path, monkeypatch):
+def test_the_field_of_the_dft_run_rules_out_turning_the_layer_over_and_changes_no_number(tmp_path):
+    # So weak a field moves the levels by less than the symmetry's tolerance.
+    settings = {**LAYER, "photocurrent_use_symmetry": True}
+    found = {}
+    for name, told in (
+        ("untold", {}),
+        ("told", {"dft_field_eV_A": 5e-5}),
+        ("reversed", {"dft_field_eV_A": -5e-5}),
+    ):
+        stage_layer(tmp_path / name, field=0.05)
+        code, document = run_step(tmp_path / name, **settings, **told)
+        assert code == EXIT_OK, document.get("error")
+        assert document["photocurrent"]["dft_field_eV_A"] == told.get("dft_field_eV_A")
+        found[name] = document["photocurrent"]
+    assert found["untold"]["symmetry"]["operations"] == 12
+    assert found["untold"]["tensors"]["shift"]["zero_by_symmetry"]
+    for name in ("told", "reversed"):
+        assert found[name]["symmetry"]["operations"] == 6
+        assert not found[name]["tensors"]["shift"]["zero_by_symmetry"]
+    # Without the averaging nothing but the report knows the field.
+    values = []
+    for told in ({}, {"dft_field_eV_A": 5e-5}):
+        code, document = run_step(tmp_path / "told", **LAYER, **told)
+        assert code == EXIT_OK, document.get("error")
+        values.append(spectra(tmp_path / "told")[1])
+    for tensor in PARTS:
+        for component, line in values[0][tensor].items():
+            assert_allclose(values[1][tensor][component], line, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("field, chern", [(0.0, 0), (60.0, 0), (90.0, 3), (120.0, 0)])
+def test_the_gap_and_the_chern_number_are_the_models_own(tmp_path, monkeypatch, field, chern):
     # The refinement, not the first cells, must find the spots of curvature.
     monkeypatch.setattr(wannier_film, "BERRY_SPACING_INVA", 0.05)
-    settings = {**LAYER, "photocurrent_use_symmetry": True}
-    model = stage_layer(tmp_path / "sweep")
-    code, document = run_step(
-        tmp_path / "sweep",
-        photocurrent_field_range_mV_A=[0.0, 120.0],
-        photocurrent_field_step_mV_A=30.0,
-        **settings,
-    )
+    model = stage_layer(tmp_path, field=field)
+    code, document = run_step(tmp_path, dft_field_eV_A=1e-3 * field, **LAYER)
     assert code == EXIT_OK, document.get("error")
-    sweep = document["photocurrent"]["field_sweep"]
-    assert sweep["complete"] and [row["field_mV_A"] for row in sweep["fields"]] == [0, 30, 60, 90, 120]
-    assert sweep["mesh"] == document["integration"]["levels"][0]["mesh"]
-    data = np.load(tmp_path / "sweep" / "Out" / "photocurrent_field.npz")
-    height = np.array([7.5, 7.5, 12.5, 12.5]) - 10.0
-    for row in sweep["fields"]:
-        table = np.array(model.hopping_matrices)
-        home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
-        table[home] += np.diag(1e-3 * row["field_mV_A"] * height)
-        moved = WannierModel(model.translations, table, lattice=TRIANGULAR, centres=model.centres)
-        levels = moved.energies(grid((60, 60, 1)))
-        assert row["direct_gap_meV"] <= 1e3 * np.min(levels[2] - levels[1]) + 1e-6
-        expected = wilson_plane(moved, 2, 0.0, occupied_bands=2, loop_points=41, transverse_points=60)
-        if row["chern_converged"] and bool(expected["converged"]):
-            assert row["chern"] == int(expected["chern"])
-    # The same field on its own, on the sweep's mesh in full.
-    stage_layer(tmp_path / "alone")
-    alone = {**LAYER, "photocurrent_film_field_mV_A": 60.0, "photocurrent_mesh_spacing_invA": 0.4}
-    code, document = run_step(tmp_path / "alone", time_budget_s=1e-6, **alone)
-    assert code == EXIT_OK and document["integration"]["mesh"] == sweep["mesh"]
-    values = spectra(tmp_path / "alone")[1]
-    for tensor in PARTS:
-        size = scale_of(values, tensor)
-        for position, component in enumerate(data[f"{tensor}_components"].tolist()):
-            assert_allclose(data[tensor][2, :, position], values[tensor][component], atol=2e-5 * size)
-    written = json.loads((tmp_path / "sweep" / "Out" / "photocurrent_field.json").read_text())
-    assert set(written["tensors"]) == set(sweep["components"]) and len(written["fields"]) == 5
-    found = [(row["field_mV_A"], row["direct_gap_meV"], row["chern"]) for row in sweep["fields"]]
-    assert [abs(chern) for *_, chern in found] == [0, 0, 0, 3, 0], found
-    assert len(sweep["transitions"]) == 2, sweep["transitions"]
-    berry = sweep["berry"]
-    assert berry["field_mV_A"] == 90
-    assert berry["integral_over_2pi"] == pytest.approx(sweep["transitions"][0]["to_chern"], abs=0.02)
-    cells = np.load(tmp_path / "sweep" / "Out" / "photocurrent_berry.npz")
+    found = document["photocurrent"]["topology"]
+    levels = model.energies(grid((60, 60, 1)))
+    assert 0 < found["direct_gap_meV"] <= 1e3 * np.min(levels[2] - levels[1]) + 1e-6
+    assert found["occupied_bands"] == 2 and found["chern_converged"] and abs(found["chern"]) == chern
+    expected = wilson_plane(model, 2, 0.0, occupied_bands=2, loop_points=41, transverse_points=60)
+    if bool(expected["converged"]):
+        assert found["chern"] == int(expected["chern"])
+    cells = tmp_path / "Out" / "photocurrent_berry.npz"
+    assert cells.exists() == bool(chern) == ("berry" in found)
+    if not chern:
+        return
+    assert found["berry"]["integral_over_2pi"] == pytest.approx(found["chern"], abs=0.02)
+    cells = np.load(cells)
     assert cells["cell_sides"].prod(axis=1).sum() == pytest.approx(1.0, abs=1e-12)
     outline = np.linalg.norm(zone_outline(cells["reciprocal"]), axis=1).max()
     assert np.linalg.norm(cells["k_cartesian"], axis=1).max() < outline * (1 + 1e-9)
 
 
-def in_field(model, field):
-    """``model`` of :func:`magnetic_layer` with ``field`` (mV/A) across its two layers."""
-    table = np.array(model.hopping_matrices)
-    home = int(np.flatnonzero(~model.translations.any(axis=1))[0])
-    table[home] += np.diag(1e-3 * field * (np.array([7.5, 7.5, 12.5, 12.5]) - 10.0))
-    return WannierModel(model.translations, table, lattice=TRIANGULAR, centres=model.centres)
-
-
-def test_a_sweep_at_a_held_level_dopes_the_layer_and_keeps_its_own_gaps(tmp_path):
-    settings = {
-        **LAYER,
-        "photocurrent_film_field_mV_A": 30.0,
-        "photocurrent_field_range_mV_A": [30.0, 60.0],
-        "photocurrent_field_step_mV_A": 30.0,
-    }
-    found = {}
-    for name, height in (("own", None), ("held", 200.0)):
-        model = stage_layer(tmp_path / name)
-        code, document = run_step(tmp_path / name, **settings, photocurrent_field_level_meV=height)
-        assert code == EXIT_OK, document.get("error")
-        arrays = np.load(tmp_path / name / "Out" / "photocurrent_field.npz")
-        found[name] = document["photocurrent"]["field_sweep"], arrays
-    (own, neutral), (held, arrays) = found["own"], found["held"]
-    # The level counts from the valence top of the step's own field, also at the other field.
-    top = float(in_field(model, 30.0).energies(grid((90, 90, 1)))[1].max())
-    assert "level_eV" not in own and held["level_eV"] == pytest.approx(top + 0.2, abs=2e-3)
-    for row, before in zip(held["fields"], own["fields"], strict=True):
-        assert (row["filling"], before["filling"]) == ("fermi", "bands")
-        assert row["chern"] == before["chern"]
-        assert row["direct_gap_meV"] == pytest.approx(before["direct_gap_meV"], abs=1e-9)
-    names = arrays["shift_components"].tolist()
-    for number, field in enumerate((30.0, 60.0)):
-        expected = photocurrent(
-            in_field(model, field),
-            arrays["omega_eV"],
-            eta=0.1,
-            kpoints=grid(held["mesh"]),
-            chemical_potential=held["level_eV"],
-            degeneracy_tol=1e-6,
-            sheet_axis=2,
-        )["sheet_shift_current"]
-        wanted = np.stack(
-            [expected[(slice(None), *("xyz".index(x) for x in text))] for text in names], axis=1
-        )
-        size = np.abs(wanted).max()
-        assert_allclose(arrays["shift"][number], wanted, atol=5e-3 * size)
-        assert np.abs(arrays["shift"][number] - neutral["shift"][number]).max() > 0.05 * size
-
-
-def test_a_held_level_needs_to_know_the_filled_bands(tmp_path):
-    # A strong exchange leaves this layer no gap at its Fermi level.
-    settings = {**LAYER, "photocurrent_field_range_mV_A": [0.0, 30.0], "photocurrent_field_step_mV_A": 30.0}
-    settings["occupied_bands"] = None
-    stage_layer(tmp_path)
-    code, document = run_step(tmp_path, **settings, photocurrent_field_level_meV=10.0, fermi_energy=0.3)
+def test_the_bands_along_the_path_are_the_models(tmp_path):
+    model = stage_layer(tmp_path, field=60.0)
+    path = {"segments": [["G", [0, 0, 0], "M", [0.5, 0, 0]], ["M", [0.5, 0, 0], "K", [1 / 3, 1 / 3, 0]]]}
+    code, document = run_step(tmp_path, kpath=path, **LAYER)
     assert code == EXIT_OK, document.get("error")
-    sweep = document["photocurrent"]["field_sweep"]
-    assert ("level_eV" in sweep) != ("photocurrent_level_unused" in document["warning_codes"])
-    assert "level_eV" not in sweep
-
-
-def test_a_sweep_says_what_the_last_halving_did_at_each_field(tmp_path):
-    settings = {
-        **LAYER,
-        "photocurrent_use_symmetry": True,
-        "photocurrent_tolerance_rel": 1e-9,
-        "photocurrent_field_range_mV_A": [30.0, 60.0],
-        "photocurrent_field_step_mV_A": 30.0,
-    }
-    found = {}
-    for name, refinements, broadening in (("half", 1, 100.0), ("fine", 2, 100.0), ("sharp", 2, 5.0)):
-        stage_layer(tmp_path / name)
-        limits = {"photocurrent_max_refinements": refinements, "photocurrent_broadening_meV": broadening}
-        code, document = run_step(tmp_path / name, **{**settings, **limits})
-        assert code == EXIT_OK, document.get("error")
-        arrays = np.load(tmp_path / name / "Out" / "photocurrent_field.npz")
-        found[name] = document, document["photocurrent"]["field_sweep"], arrays
-    (document, sweep, arrays), half = found["fine"], found["half"]
-    first = half[1]["mesh"]
-    assert sweep["mesh"] == [2 * n if n > 1 else 1 for n in first]
-    assert half[1]["error_per_change"] == pytest.approx(1 / 3, abs=1e-4)
-    before, last = (level["change"] for level in document["integration"]["levels"][1:])
-    assert min(abs(sweep["error_per_change"] - last[name] / before[name]) for name in PARTS) < 1e-4
-    resolved = arrays["omega_eV"] >= 0.1 - 1e-12
-    for number, row in enumerate(sweep["fields"]):
-        for tensor in PARTS:
-            moved = np.abs(arrays[tensor][number] - half[2][tensor][number])[resolved].max()
-            size = scale_of({name: {"": arrays[name][number]} for name in PARTS}, tensor)
-            assert row["change_last_halving"][tensor] == pytest.approx(float(moved), abs=float(1e-3 * size))
-    # Nothing halves an odd mesh, and one of 14 points a side cannot carry lines 5 meV wide.
-    if first[0] % 2:
-        assert all(row["change_last_halving"] is None and row["settled"] is None for row in half[1]["fields"])
-    assert "photocurrent_sweep_unconverged" in found["sharp"][0]["warning_codes"]
-    assert not all(row["settled"] for row in found["sharp"][1]["fields"])
-
-
-def test_a_sweep_that_meets_the_time_budget_keeps_what_it_has(tmp_path):
-    stage_layer(tmp_path)
-    code, document = run_step(
-        tmp_path,
-        photocurrent_field_range_mV_A=[0.0, 100.0],
-        photocurrent_field_step_mV_A=10.0,
-        time_budget_s=1e-6,
-        **LAYER,
-    )
-    assert code == EXIT_OK, document.get("error")
-    sweep = document["photocurrent"]["field_sweep"]
-    assert not sweep["complete"] and sweep["requested"] == 11 and len(sweep["fields"]) < 11
-    assert "photocurrent_sweep_incomplete" in document["warning_codes"]
-
-
-def test_fields_run_from_the_ends_inwards():
-    for count in (1, 2, 3, 8, 29):
-        order = from_the_ends(count)
-        assert sorted(order) == list(range(count)) and set(order[:2]) == {0, count - 1}
+    assert "plot_skipped" not in document["warning_codes"]
+    assert (tmp_path / "Out" / "photocurrent_bands.png").stat().st_size > 0
+    bands = json.loads((tmp_path / "Out" / "photocurrent_bands.json").read_text())
+    assert bands["first_band"] == 1 and bands["filled_shown"] == 2
+    energies = np.array(bands["energies_eV"])
+    assert energies.shape == (4, len(bands["k_distance"]))
+    ends = model.energies(np.array([[0.0, 0, 0], [1 / 3, 1 / 3, 0]]))
+    assert_allclose(energies[:, [0, -1]], ends, atol=1e-5)
 
 
 def test_the_gap_map_and_edge_maps_come_from_the_edge_bands(tmp_path):
@@ -311,21 +214,19 @@ def test_the_gap_map_and_edge_maps_come_from_the_edge_bands(tmp_path):
     every = np.load(tmp_path / "all" / "Out" / "photocurrent_maps.npz")["magnetic_injection"]
     assert_allclose(edges, every, rtol=1e-6, atol=1e-9 * np.abs(every).max())
     # A field splits the pairs: one band on each side is then less than all.
-    stage_layer(tmp_path / "field")
-    field = {"photocurrent_film_field_mV_A": 40.0, "photocurrent_map_energies_eV": [0.7, 1.1]}
-    run_step(tmp_path / "field", photocurrent_map_transitions="edges", **field, **LAYER)
+    stage_layer(tmp_path / "field", field=40.0)
+    maps = {"photocurrent_map_energies_eV": [0.7, 1.1]}
+    run_step(tmp_path / "field", photocurrent_map_transitions="edges", **maps, **LAYER)
     part = np.load(tmp_path / "field" / "Out" / "photocurrent_maps.npz")["magnetic_injection"]
-    run_step(tmp_path / "field", **field, **LAYER)
+    run_step(tmp_path / "field", **maps, **LAYER)
     whole = np.load(tmp_path / "field" / "Out" / "photocurrent_maps.npz")["magnetic_injection"]
     assert np.abs(whole - part).max() > 0.05 * np.abs(whole).max()
 
 
 @pytest.mark.parametrize("order", ["interleaved", "blocked"])
 def test_the_spin_on_a_contour_is_the_states_spin_in_either_order(tmp_path, order):
-    stage_layer(tmp_path, order)
-    code, document = run_step(
-        tmp_path, photocurrent_spin_energy_eV=0.45, photocurrent_film_field_mV_A=40.0, **LAYER
-    )
+    stage_layer(tmp_path, order, field=40.0)
+    code, document = run_step(tmp_path, photocurrent_spin_energy_eV=0.45, **LAYER)
     assert code == EXIT_OK, document.get("error")
     report = document["photocurrent"]["spin"]
     assert report["function_order"] == order and report["approximate"] is True
@@ -356,6 +257,7 @@ def test_the_spin_figure_looks_at_the_contours_closed_around_gamma():
     assert spin_window([0.3 * ring[:30], pocket]) is None
 
 
+@pytest.mark.usefixtures("coarse_berry_map")
 def test_a_model_without_spinors_says_why_it_has_no_spin(tmp_path):
     model, centres, raw = film()
     stage(tmp_path, model.translations, model.hopping_matrices, model.lattice, centres, raw, win={})
@@ -368,8 +270,10 @@ def test_a_model_without_spinors_says_why_it_has_no_spin(tmp_path):
 @pytest.mark.parametrize(
     "settings, message",
     [
-        ({"photocurrent_field_range_mV_A": [0.0, 200.0], "photocurrent_field_step_mV_A": 0.5}, "at most 101"),
-        ({"photocurrent_field_range_mV_A": [10.0, 5.0]}, "increasing"),
+        # A field comes with the model: the step adds none.
+        ({"photocurrent_film_field_mV_A": 10.0}, "unknown parameters"),
+        ({"photocurrent_field_range_mV_A": [0.0, 10.0]}, "unknown parameters"),
+        ({"dft_field_eV_A": "strong"}, "dft_field_eV_A"),
         ({"photocurrent_map_transitions": "some"}, "all, edges"),
     ],
 )
@@ -380,6 +284,7 @@ def test_layer_settings_that_cannot_be_met_are_refused(tmp_path, settings, messa
     assert message in document["error"]["message"]
 
 
+@pytest.mark.usefixtures("coarse_berry_map")
 def test_a_symmetry_that_cannot_be_used_only_warns(tmp_path):
     model, centres, raw = film()
     stage(tmp_path, model.translations, model.hopping_matrices, model.lattice, centres, raw)
