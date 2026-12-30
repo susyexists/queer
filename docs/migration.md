@@ -1,5 +1,20 @@
 # Migration notes
 
+## QUEER 1.12.0: a field added to a layer's finished model, as an alternative
+
+- `QUEER_WANNIER_PHOTOCURRENT` takes the four parameters of 1.10.0 again:
+  `photocurrent_film_field_mV_A`, `photocurrent_field_range_mV_A`, `photocurrent_field_step_mV_A` and
+  `photocurrent_field_level_meV`. They add a field to the model of a DFT run without one. The default
+  stays a model whose own run had the field, and a model that has one is refused a second.
+- The `photocurrent` block gains `film_field_mV_A` and `field_source` (`added`, `dft_run` or null), and
+  with a sweep `field_sweep`. The approximation text says when a field was added.
+- Against 1.10.0: `Out/photocurrent_bands.json` keeps the form of 1.11.0, and the bands of every field
+  are in `Out/photocurrent_field_bands.json`, from K through Gamma to -K. The curvature beyond a
+  transition is in `Out/photocurrent_field_berry.npz`. `transitions` gains `closing_mV_A`. Fields that
+  have not settled on the sweep's mesh run on the finer one too, and each lists its `mesh`. With
+  `occupation` `fermi` the step's gaps are those in the added field.
+- The results of a step without these parameters are unchanged.
+
 ## QUEER 1.11.0: a layer's electric field comes with its model
 
 - `QUEER_WANNIER_PHOTOCURRENT` no longer adds an electric field to a model. The parameters

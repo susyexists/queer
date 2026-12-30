@@ -201,6 +201,12 @@ DEFAULT_PARAMS: Mapping[str, Any] = MappingProxyType(
         "photocurrent_use_symmetry": False,
         # None: no spin on a constant-energy contour.
         "photocurrent_spin_energy_eV": None,
+        # The alternative to a DFT run in a field: 0 adds none to the model, None sweeps none.
+        "photocurrent_film_field_mV_A": 0.0,
+        "photocurrent_field_range_mV_A": None,
+        "photocurrent_field_step_mV_A": 1.0,
+        # None: at every field of the sweep the layer keeps its electrons.
+        "photocurrent_field_level_meV": None,
         # The field of the model's own DFT run along a layer's normal; None: not told.
         "dft_field_eV_A": None,
     }
@@ -362,6 +368,10 @@ PHOTOCURRENT_KEYS = (
     "photocurrent_map_transitions",
     "photocurrent_use_symmetry",
     "photocurrent_spin_energy_eV",
+    "photocurrent_film_field_mV_A",
+    "photocurrent_field_range_mV_A",
+    "photocurrent_field_step_mV_A",
+    "photocurrent_field_level_meV",
 )
 QUEER_PARAM_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
@@ -518,6 +528,22 @@ STEP_FIELDS: Mapping[str, Mapping[str, Mapping[str, Any]]] = MappingProxyType(
             "photocurrent_map_transitions": {"kind": "select", "options": ("all", "edges")},
             "photocurrent_use_symmetry": {"kind": "boolean"},
             "photocurrent_spin_energy_eV": {"kind": "number", "unit": "eV"},
+            "photocurrent_film_field_mV_A": {
+                "kind": "number",
+                "min": -200,
+                "max": 200,
+                "unit": "mV/Angstrom",
+            },
+            "photocurrent_field_range_mV_A": {
+                "kind": "float_vector",
+                "shape": 2,
+                "ordered": True,
+                "min": -200,
+                "max": 200,
+                "unit": "mV/Angstrom",
+            },
+            "photocurrent_field_step_mV_A": {"kind": "number", "min_exclusive": 0, "unit": "mV/Angstrom"},
+            "photocurrent_field_level_meV": {"kind": "number", "unit": "meV"},
         },
         STEP_QGEOM: {
             "position_operator": {"kind": "select", "options": ("auto", "full", "diagonal")},

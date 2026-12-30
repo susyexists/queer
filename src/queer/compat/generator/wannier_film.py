@@ -9,7 +9,8 @@
   down projections they started from, which their minimisation does not enforce, so the spin is
   approximate.
 
-All of it is the given model's own. The energies count from its E_F.
+All of it is one model's: the step's own, or with :mod:`.wannier_field` the one of another added field.
+The energies count from its E_F.
 """
 
 from __future__ import annotations
@@ -259,19 +260,22 @@ def path_bands(run: FilmRun) -> None:
             axis.set_xlim(distance[0], distance[-1])
         wide.set(ylim=(-0.5, 0.5), ylabel="E − E$_F$ (eV)")
         if 0 < filled < len(bands):
-            _zoom(near, distance, bands[filled - 1 : filled + 1])
+            zoom(near, distance, bands[None, filled - 1 : filled + 1])
 
     drawn(run, "photocurrent_bands.png", "Bands along the path", (10, 4.4), draw)
 
 
-def _zoom(axis, distance: np.ndarray, edges: np.ndarray) -> None:
-    """Around the smallest gap: as far along the path as an edge band stays within the energies shown."""
-    gap = edges[1] - edges[0]
-    middle = 0.5 * float(edges[1].min() + edges[0].max())
-    half = max(1.25 * float(gap.min()), 0.02)
+def zoom(axis, distance: np.ndarray, edges: np.ndarray) -> None:
+    """Around the smallest gap: as far along the path as an edge band stays within the energies shown.
+
+    ``edges`` (model, 2, k) holds the highest filled and the lowest empty band of one or more models.
+    """
+    gap = edges[:, 1] - edges[:, 0]
+    middle = 0.5 * float(edges[:, 1].min(axis=1).mean() + edges[:, 0].max(axis=1).mean())
+    half = max(1.25 * float(gap.min(axis=1).max()), 0.02)
     axis.set_ylim(middle - half, middle + half)
-    at = int(gap.argmin())
-    inside = np.any(np.abs(edges - middle) < half, axis=0)
+    at = int(gap.min(axis=0).argmin())
+    inside = np.any(np.abs(edges - middle) < half, axis=(0, 1))
     left, right = at, at
     while left > 0 and inside[left - 1]:
         left -= 1
@@ -302,8 +306,8 @@ def chern_number(run: FilmRun, occupied: int) -> dict[str, Any]:
     return {"chern": int(round(float(flow["chern_raw"]))), "chern_converged": bool(flow["converged"])}
 
 
-def topology(run: FilmRun) -> dict[str, Any]:
-    """The model's gaps, the Chern number of its occupied bands, and their curvature where that is not zero."""
+def gaps(run: FilmRun) -> dict[str, Any]:
+    """The model's gaps and the Chern number of its occupied bands."""
     direct, indirect = run.info.get("direct_gap_eV"), run.info.get("gap_eV")
     occupied = run.occupied
     report: dict[str, Any] = {
@@ -319,12 +323,23 @@ def topology(run: FilmRun) -> dict[str, Any]:
             report.update(chern_number(run, occupied))
         except (ValueError, np.linalg.LinAlgError) as error:
             report["skipped"] = str(error)
+    return report
+
+
+def topology(run: FilmRun) -> dict[str, Any]:
+    """:func:`gaps`, and the Berry curvature of the occupied bands where their Chern number is not zero."""
+    report = gaps(run)
     if report["chern"]:
         report["berry"] = berry_map(run)
     return report
 
 
-def berry_map(run: FilmRun) -> dict[str, Any]:
+def berry_map(
+    run: FilmRun,
+    path: str = BERRY_FILE,
+    figure_name: str = "photocurrent_berry.png",
+    title: str = "Berry curvature of the filled bands",
+) -> dict[str, Any]:
     """The Berry curvature of the occupied bands over the zone.
 
     Past a gap closing the curvature sits in spots as narrow as the gap over the band velocity, so the
@@ -368,8 +383,8 @@ def berry_map(run: FilmRun) -> dict[str, Any]:
     k_cartesian = around[np.arange(len(k)), nearest]
     save_arrays(
         run,
-        BERRY_FILE,
-        "Berry curvature of the filled bands (data)",
+        path,
+        f"{title} (data)",
         k_cartesian=k_cartesian,
         cell_sides=side,
         reciprocal=basis,
@@ -405,14 +420,14 @@ def berry_map(run: FilmRun) -> dict[str, Any]:
         axis.add_collection(patches)
         figure.colorbar(patches, ax=axis, label="Ω (Å²)", extend="both")
 
-    drawn(run, "photocurrent_berry.png", "Berry curvature of the filled bands", (6, 5), draw)
+    drawn(run, figure_name, title, (6, 5), draw)
     return {
         "mesh": list(shape),
         "computed_points": computed,
         "smallest_cell_invA": float((side * np.linalg.norm(basis, axis=1)).min()),
         "largest_A2": float(np.abs(omega).max()),
         "integral_over_2pi": float(flux.sum()),
-        "data_file": BERRY_FILE,
+        "data_file": path,
     }
 
 

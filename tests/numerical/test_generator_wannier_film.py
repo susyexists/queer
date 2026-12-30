@@ -270,9 +270,6 @@ def test_a_model_without_spinors_says_why_it_has_no_spin(tmp_path):
 @pytest.mark.parametrize(
     "settings, message",
     [
-        # A field comes with the model: the step adds none.
-        ({"photocurrent_film_field_mV_A": 10.0}, "unknown parameters"),
-        ({"photocurrent_field_range_mV_A": [0.0, 10.0]}, "unknown parameters"),
         ({"dft_field_eV_A": "strong"}, "dft_field_eV_A"),
         ({"photocurrent_map_transitions": "some"}, "all, edges"),
     ],

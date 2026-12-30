@@ -1028,8 +1028,10 @@ python -m queer generator run --step QUEER_WANNIER_PHOTOCURRENT --params queer_p
 - For a layer the currents flow in its plane and the values are sheet values (nm times the
   unit above). Its normal must lie along a Cartesian axis. Along the normal the position is
   the Wannier centre alone, so the components with light along it are marked `approximate`.
-- The step adds no electric field. A layer in a field is the Wannier model of a DFT run in that
-  field, which holds the screened potential; each field takes its own run. `dft_field_eV_A` tells
+- By default the step adds no electric field. A layer in a field is the Wannier model of a DFT run in
+  that field, which holds the screened potential; each field takes its own run. The alternative adds
+  the field to the model of a run without one (below); `field_source` says `dft_run` or `added`.
+  `dft_field_eV_A` tells
   the step the field of the model's run (its `EFIELD`, along the layer's normal). It is reported
   and it excludes the operations that turn the layer over, which a weak field breaks by less than
   the tolerance of the symmetry search. It changes no level.
@@ -1066,13 +1068,49 @@ For a layer the step also shows where the currents come from:
 - The bands along the path, with a close view of the gap: `Out/photocurrent_bands.json`.
 - `topology`: the smallest direct and indirect gap and the Chern number of the filled bands. Where
   that is not zero, `Out/photocurrent_berry.npz` maps their Berry curvature. To follow a transition
-  with the field, run the step once per field's model.
+  with the field, run the step once per field's model, or sweep an added field.
 - `photocurrent_spin_energy_eV` (from E_F) gives the spin of the states on that energy's contour:
   `Out/photocurrent_spin.npz`. It takes each Wannier function to be purely up or down along z, as
   the projection it started from. The run does not enforce that, so the spin is `approximate`.
 - The reversed magnetic order needs no run of its own: its `shift` and `injection` are the same and
   its magnetic pair changes sign, each map at -k. Its spin is the opposite one at -k, which
   `Out/photocurrent_spin.png` draws beside the calculated order.
+
+An electric field can also be **added to the finished model** of a layer whose DFT run had none. One
+model then serves every field, in minutes instead of a DFT chain each:
+
+- `photocurrent_film_field_mV_A` adds the potential energy |e| E z of a uniform field at the Wannier
+  centres, z from the middle of the layer. A positive field points along the positive normal: an
+  electron at the top rises. (VASP's `EFIELD` has the opposite sign.) All results of the step are then
+  those in the field.
+- It is the field **inside** the layer. A layer screens an applied field, often by more than ten
+  times, so do not enter a run's `EFIELD`: read what is left from the shift of its core levels.
+- The potential inside is a straight line. How the atoms screen the field from layer to layer, and any
+  change of the bonds or moments with it, needs the DFT run. Compare one field with such a run before
+  trusting a sweep, most of all where the drop across the layer nears its gap.
+- A model whose run had a field (`dft_field_eV_A` not zero) is refused: it would get two.
+- The layer keeps its electrons: if the field closes the gap, the level moves to the one that holds
+  them.
+- `photocurrent_field_range_mV_A` with `photocurrent_field_step_mV_A` (1) sweeps the field, up to 101
+  fields. Each gives the four spectra, the smallest direct and indirect gap and the Chern number of
+  the filled bands. All run on the mesh before the spectra's last one, the ends first and then the
+  midpoints: a sweep that meets `time_budget_s` still spans the range and is marked
+  `photocurrent_sweep_incomplete`. Each field's `change_last_halving` is what the last halving of the
+  spacing did to its in-plane spectra. The step's own next halving changed `error_per_change` times as
+  much, so that share of the change estimates the error left. Fields where it passes 10 % of a
+  tensor's largest value, as next to a gap closing, then run on the spectra's last mesh too;
+  `photocurrent_sweep_unconverged` names those that are still above it.
+- `transitions` lists the fields between which the Chern number changes and `closing_mV_A`, where the
+  gap closes between them. Beyond the first, `Out/photocurrent_field_berry.npz` maps the Berry
+  curvature. `Out/photocurrent_field.json` holds each tensor's leading component against field and
+  photon energy, `Out/photocurrent_field.npz` every in-plane one, and
+  `Out/photocurrent_field_bands.json` the bands of every field from K through Gamma to -K: in a field
+  the levels at k and -k differ.
+- `photocurrent_field_level_meV` holds the Fermi level in the sweep, that far above the valence top
+  the layer has in the step's own field, so a field that moves bands across it dopes the layer;
+  `occupation` `fermi` holds it at `fermi_energy`. The gaps and the Chern number stay those of the
+  layer's own electrons. Where no gap says which bands are filled in the step's own field, it needs
+  `occupied_bands` (else `photocurrent_level_unused`).
 
 The `photocurrent` block holds each tensor's largest value, the peak of every component, the
 change of the last halving and the verdict; `integration` lists every mesh. The spectra are in
