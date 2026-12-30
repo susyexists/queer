@@ -189,8 +189,10 @@ def test_each_step_runs_from_the_staged_copy(staged, step):
     job = staged["root"] / step.lower()
     workspace = job / "ws"
     workspace.mkdir(parents=True)
-    # The node search needs a 3D model; the other steps run on a layer.
-    model = two_node() if step == "QUEER_WEYL" else haldane(staggered=0.2)
+    # The node search needs a 3D model; the other steps run on a layer. The photocurrent step maps a
+    # Chern insulator's curvature, slow in so small a cell: it gets the layer's trivial phase.
+    trivial = step == "QUEER_WANNIER_PHOTOCURRENT"
+    model = two_node() if step == "QUEER_WEYL" else haldane(staggered=1.0 if trivial else 0.2)
     centres = np.zeros((2, 3)) if model.centres is None else model.centres
     Wannier90Job(model.translations, model.hopping_matrices, model.lattice, centres).write(workspace)
     (job / "params.json").write_text(json.dumps({**MODEL, **STEPS[step]}))

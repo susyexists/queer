@@ -257,6 +257,7 @@ def test_the_spin_figure_looks_at_the_contours_closed_around_gamma():
     assert spin_window([0.3 * ring[:30], pocket]) is None
 
 
+@pytest.mark.usefixtures("coarse_berry_map")
 def test_a_model_without_spinors_says_why_it_has_no_spin(tmp_path):
     model, centres, raw = film()
     stage(tmp_path, model.translations, model.hopping_matrices, model.lattice, centres, raw, win={})
@@ -283,6 +284,7 @@ def test_layer_settings_that_cannot_be_met_are_refused(tmp_path, settings, messa
     assert message in document["error"]["message"]
 
 
+@pytest.mark.usefixtures("coarse_berry_map")
 def test_a_symmetry_that_cannot_be_used_only_warns(tmp_path):
     model, centres, raw = film()
     stage(tmp_path, model.translations, model.hopping_matrices, model.lattice, centres, raw)

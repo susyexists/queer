@@ -45,6 +45,9 @@ PARTS = {
     "magnetic_injection": lambda result, prefix="": 0.5 * result[prefix + "magnetic_injection_current"],
 }
 
+# The film is a Chern insulator with a cell of 1 Angstrom, whose curvature map would need 131 769 points.
+pytestmark = pytest.mark.usefixtures("coarse_berry_map")
+
 
 def stage(directory, translations, hopping, lattice, centres, positions=None, **job_settings):
     job_settings.setdefault("win", {"spinors": ".true."})
@@ -215,6 +218,9 @@ def test_a_film_carries_sheet_currents_in_its_plane(tmp_path):
     assert (
         block["filling"]["occupied_bands"] == 1 and block["position"]["along_normal"] == "wannier90_centres"
     )
+    # Haldane's layer below its critical sublattice potential.
+    assert abs(block["topology"]["chern"]) == 1 and block["topology"]["chern_converged"]
+    assert (tmp_path / block["topology"]["berry"]["data_file"]).is_file()
     assert "across the layer the Wannier centres alone" in document["approximation"]
     mesh = document["integration"]["mesh"]
     assert mesh[2] == 1
