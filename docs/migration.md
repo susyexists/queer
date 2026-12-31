@@ -1,5 +1,18 @@
 # Migration notes
 
+## After QUEER 1.12.0: Z2 beside a small gap
+
+- The Z2 of `QUEER_TOPOLOGY` came from Wilson loops in every release so far. Beside a gap of a few meV
+  it could be wrong with `z2_ambiguous` false, on a plane whose Chern number was rightly 0: check an
+  earlier Z2 there. It now comes from `queer.observables.topology.chern_cells` with `z2=True`.
+- `planes[].z2` and `z2_ambiguous` are the cells'. `wilson_loops` gains `z2` beside its `z2_ambiguous`:
+  what the loops give. `z2_crossings` stays the loops' count, so its parity can differ from `z2`.
+- `z2_ambiguous` is false where the loops alone left a Z2 open and the cells tell it, and true where
+  none exists: the plane has a Chern number or no Kramers pairs (a Z2 forced on without time reversal).
+- `chern_cells` gains `z2`, `line_points` and `kramers_split`. The warning `wilson_flow_unresolved` also
+  says when the Wannier-centre flow misses the plane's Z2. The parity comparator documents the
+  difference to a run whose Z2 comes from loops.
+
 ## QUEER 1.12.0: a field added to a layer's finished model, as an alternative
 
 - `QUEER_WANNIER_PHOTOCURRENT` takes the four parameters of 1.10.0 again:

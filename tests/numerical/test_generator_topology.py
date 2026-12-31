@@ -10,7 +10,15 @@ import json
 
 import numpy as np
 import pytest
-from tight_binding_models import cell_periodic_operators, haldane, kane_mele, moved, qwz
+from tight_binding_models import (
+    cell_periodic_operators,
+    haldane,
+    inverted_bands,
+    kane_mele,
+    kane_mele_closing,
+    moved,
+    qwz,
+)
 from wannier90_files import Wannier90Job
 
 from queer.compat.generator import topology as topology_step
@@ -161,6 +169,62 @@ def test_a_gap_below_a_mev_between_the_loops_points_has_the_right_chern_number(t
         assert "give 0, but the Chern number is 1" in text and "81 points" in text
 
 
+def test_a_gap_below_a_mev_between_the_loops_points_has_the_right_z2(tmp_path):
+    """Kane-Mele beside its transition: the loops give one Z2 on both sides, settled and unambiguous."""
+    bond = -2 * np.cos(2 * np.pi * 27.5 / 81)
+    onsite, _ = kane_mele_closing(bond)
+    found, warned = [], []
+    for side in (-1, 1):
+        directory = tmp_path / f"{side}"
+        model = kane_mele(onsite + side * 3e-4, rashba=0.0, bond=bond)
+        write_model(directory, model, win={"spinors": ".true."})
+        code, document = run_topology(directory, max_refinements=12)
+        assert code == EXIT_OK, document.get("error")
+        assert document["topology"]["occupation"]["isolation_meV"] == pytest.approx(0.6, rel=0.2)
+        (plane,) = document["topology"]["planes"]
+        assert plane["chern"] == 0 and plane["converged"] is True and plane["z2_ambiguous"] is False
+        assert document["topology"]["z2_indices"] == {"nu": plane["z2"]}
+        found.append(plane)
+        warned.append(topology_step.WARN_FLOW_UNRESOLVED in document["warning_codes"])
+    assert [plane["z2"] for plane in found] == [1, 0]
+    loops = [plane["wilson_loops"] for plane in found]
+    assert loops[0] == loops[1] and loops[0]["chern"] == 0 and loops[0]["z2_ambiguous"] is False
+    assert warned == [plane["z2"] != plane["wilson_loops"]["z2"] for plane in found]
+    assert all(plane["z2_crossings"] % 2 == plane["wilson_loops"]["z2"] for plane in found)
+    assert all(plane["chern_cells"]["z2"] == plane["z2"] for plane in found)
+    wrong = warned.index(True)
+    text = json.loads((tmp_path / f"{(-1, 1)[wrong]}" / RESULTS_FILENAME).read_text())["warnings"][-1]
+    assert f"give Z2 = {1 - (1, 0)[wrong]}, but it is {(1, 0)[wrong]}" in text and "81 points" in text
+
+
+def test_a_strong_insulator_beside_its_transition_has_the_right_indices(tmp_path):
+    model = inverted_bands(3 - 1e-3, dimensions=3)
+    write_model(tmp_path, model, win={"spinors": ".true."}, mp_grid=(2, 2, 2))
+    code, document = run_topology(tmp_path, planes=[[0, 0.0], [0, 0.5]], **FAST)
+    assert code == EXIT_OK, document.get("error")
+    assert [plane["z2"] for plane in document["topology"]["planes"]] == [0, 1]
+    unknown = {"nu2": None, "nu3": None}
+    assert document["topology"]["z2_indices"] == {"nu1": 1, **unknown, "nu0": 1, "consistent": True}
+
+
+def test_loops_that_leave_z2_open_do_not_leave_the_plane_without_one(tmp_path, monkeypatch):
+    loops = topology_step.wilson_plane
+
+    def open_flow(*args, **kwargs):
+        flow = loops(*args, **kwargs)
+        flow.arrays["z2"], flow.arrays["z2_ambiguous"] = np.asarray(1 - int(flow["z2"])), np.asarray(True)
+        return flow
+
+    monkeypatch.setattr(topology_step, "wilson_plane", open_flow)
+    write_model(tmp_path, kane_mele(1.0), win={"spinors": ".true."})
+    code, document = run_topology(tmp_path, **FAST)
+    assert code == EXIT_OK
+    (plane,) = document["topology"]["planes"]
+    assert (plane["z2"], plane["z2_ambiguous"]) == (1, False)
+    assert plane["wilson_loops"]["z2"] == 0 and plane["wilson_loops"]["z2_ambiguous"] is True
+    assert "leave Z2 open, and it is 1" in document["warnings"][-1]
+
+
 def test_unsettled_loops_leave_the_chern_number_but_not_z2(tmp_path):
     write_model(tmp_path, haldane(staggered=0.2))
     code, document = run_topology(tmp_path, z2="on", loop_points=21, transverse_points=2, max_refinements=0)
@@ -201,6 +265,9 @@ def test_kane_mele_z2_follows_the_mode(tmp_path, onsite, mode, nu):
         return
     assert set(plane) == PLANE_KEYS | Z2_KEYS
     assert plane["z2"] == nu and plane["z2_ambiguous"] is False and plane["z2_crossings"] % 2 == nu
+    assert plane["wilson_loops"] == {"chern": 0, "converged": True, "z2": nu, "z2_ambiguous": False}
+    cells = plane["chern_cells"]
+    assert cells["z2"] == nu and cells["kramers_split"] < 1e-6 and min(cells["line_points"]) >= 60
     assert topology["z2_indices"] == {"nu": nu}
     assert len(data["gap_midpoints"]) == plane["transverse_points"] // 2 + 1
 
@@ -214,6 +281,9 @@ def test_z2_forced_on_a_spinless_model_warns_and_reports_the_raw_plane_z2(tmp_pa
     assert document["warnings"][-1] == topology_step.Z2_FORCED_WARNING
     assert document["warning_codes"][-1] == "z2_without_kramers"
     (plane,) = topology["planes"]
+    # One band has no Kramers partner: the loops' number stays, marked.
+    assert plane["chern_cells"]["z2"] is None and plane["z2"] == plane["wilson_loops"]["z2"]
+    assert plane["z2_ambiguous"] is True
     assert topology["z2_indices"] == {"nu": plane["z2"]}
 
 

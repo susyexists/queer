@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "numerical"))
 
 from generator_golden_cases import CASES, write_case  # noqa: E402
-from tight_binding_models import moved, qwz  # noqa: E402
+from tight_binding_models import kane_mele, kane_mele_closing, moved, qwz  # noqa: E402
 from wannier90_files import Wannier90Job  # noqa: E402
 
 from queer.compat.generator import parity  # noqa: E402
@@ -233,14 +233,23 @@ def test_a_check_only_one_producer_makes_is_not_a_difference(runs, tmp_path):
     assert compare("QUEER_BANDS", reference, candidate)["summary"]["unexplained"] == ["warnings"]
 
 
-def small_gap_run(step, directory, **settings):
-    """A run on a layer whose 0.4 meV gap passes between the points of the driver's loops."""
-    model = moved(qwz(-2.0 + 2e-4, centres=np.array([[0.0, 0.0, 5.0]] * 2)), [0.5 / 81, 0.5 / 62, 0.0])
-    Wannier90Job(model.translations, model.hopping_matrices, model.lattice, model.centres).write(directory)
+def small_gap_run(step, directory, model=None, win=None, **settings):
+    """A run on a layer, by default with a 0.4 meV gap, that passes between the points of the driver's loops."""
+    if model is None:
+        model = moved(qwz(-2.0 + 2e-4, centres=np.array([[0.0, 0.0, 5.0]] * 2)), [0.5 / 81, 0.5 / 62, 0.0])
+    tables = (model.translations, model.hopping_matrices, model.lattice, model.centres)
+    Wannier90Job(*tables, win=win or {}).write(directory)
     values = {"step_type": step, "fermi_energy": 0.0, "workers": 1, "ws_correction": "off", **settings}
     write(directory / "queer_params.json", values)
     assert run(None, directory / "queer_params.json", directory, log=lambda line: None) == 0
     return directory
+
+
+def drop_warning(document, code):
+    """Take the warnings of this code out of a run's document."""
+    kept = [i for i, found in enumerate(document["warning_codes"]) if found != code]
+    for key in ("warnings", "warning_codes"):
+        document[key] = [document[key][i] for i in kept]
 
 
 def test_a_chern_number_the_reference_loops_missed_is_documented(tmp_path):
@@ -251,14 +260,7 @@ def test_a_chern_number_the_reference_loops_missed_is_documented(tmp_path):
     # What loops alone record: the driver, and QUEER before 1.12.
     del plane["chern_cells"]
     plane.update(plane.pop("wilson_loops"))
-    document["warnings"], document["warning_codes"] = (
-        [
-            item
-            for item, code in zip(document[key], document["warning_codes"])
-            if code != parity.WARN_FLOW_UNRESOLVED
-        ]
-        for key in ("warnings", "warning_codes")
-    )
+    drop_warning(document, parity.WARN_FLOW_UNRESOLVED)
     write(reference / QUEER_RESULTS, document)
     report = compare("QUEER_TOPOLOGY", reference, candidate)
     assert report["verdict"] == PASS_DOCUMENTED, report["summary"]
@@ -273,6 +275,72 @@ def test_a_chern_number_the_reference_loops_missed_is_documented(tmp_path):
     assert report["summary"]["unexplained"] == ["topology.plane[k3=0].invariants"]
 
 
+def test_a_z2_the_reference_loops_missed_is_documented(tmp_path):
+    bond = -2 * np.cos(2 * np.pi * 27.5 / 81)
+    onsite, _ = kane_mele_closing(bond)
+    for side in (-1, 1):  # the loops give one Z2 on both sides of the closing
+        model = kane_mele(onsite + side * 3e-4, rashba=0.0, bond=bond)
+        candidate = small_gap_run(
+            "QUEER_TOPOLOGY", tmp_path / f"candidate{side}", model, {"spinors": ".true."}, max_refinements=12
+        )
+        document = read(candidate / QUEER_RESULTS)
+        (plane,) = document["topology"]["planes"]
+        if plane["z2"] != plane["wilson_loops"]["z2"]:
+            break
+    else:
+        pytest.fail("the loops were right on both sides")
+    reference = copy(candidate, tmp_path / "reference")
+    drop_warning(document, parity.WARN_FLOW_UNRESOLVED)
+    for key in ("z2", "line_points", "kramers_split"):  # a run whose cells count the Chern number only
+        del plane["chern_cells"][key]
+    plane["z2"] = plane["wilson_loops"].pop("z2")
+    document["topology"]["z2_indices"] = {"nu": plane["z2"]}
+    for loops_alone in (False, True):
+        if loops_alone:
+            del plane["chern_cells"]
+            plane.update(plane.pop("wilson_loops"))
+        write(reference / QUEER_RESULTS, document)
+        for pair in ((reference, candidate), (candidate, reference)):
+            report = compare("QUEER_TOPOLOGY", *pair)
+            assert report["verdict"] == PASS_DOCUMENTED, report["summary"]
+            kinds = classes(report)
+            assert kinds["topology.plane[k3=0].z2"] == kinds["topology.z2_indices"] == DOCUMENTED
+            assert kinds["topology.plane[k3=0].chern"] == kinds["topology.plane[k3=0].invariants"] == AGREE
+    # Indices that are not those of the run's own planes stay a difference.
+    document["topology"]["z2_indices"] = {"nu": None}
+    write(reference / QUEER_RESULTS, document)
+    report = compare("QUEER_TOPOLOGY", reference, candidate)
+    assert report["summary"]["unexplained"] == ["topology.z2_indices"]
+
+
+@pytest.mark.parametrize(
+    ("change", "told", "verdict"),
+    [
+        ({"z2": 0}, 0, FAIL),  # cells that never shrank below the loops' spacing explain no other Z2
+        ({"z2_ambiguous": True}, None, PASS_DOCUMENTED),  # they may tell none,
+        ({"z2": 0, "z2_ambiguous": True}, None, FAIL),  # and then the loops' one stays
+        ({"z2_ambiguous": True}, 1, FAIL),
+    ],
+)
+def test_the_z2_of_a_wide_gap_is_held_to_the_reference(runs, tmp_path, change, told, verdict):
+    reference, candidate = runs["kane_mele_topology"]
+    reference, candidate = copy(reference, tmp_path / "reference"), copy(candidate, tmp_path / "candidate")
+    document = read(reference / QUEER_RESULTS)
+    (plane,) = document["topology"]["planes"]
+    del plane["chern_cells"]  # as loops alone record it
+    plane.update(plane.pop("wilson_loops"))
+    write(reference / QUEER_RESULTS, document)
+    document = read(candidate / QUEER_RESULTS)
+    (plane,) = document["topology"]["planes"]
+    assert plane["z2"] == 1 and plane["z2_ambiguous"] is False
+    plane.update(change)
+    plane["chern_cells"]["z2"] = told
+    write(candidate / QUEER_RESULTS, document)
+    report = compare("QUEER_TOPOLOGY", reference, candidate)
+    assert report["verdict"] == verdict, report["summary"]
+    assert classes(report)["topology.plane[k3=0].z2"] == (UNEXPLAINED if verdict == FAIL else DOCUMENTED)
+
+
 def test_a_berry_run_is_not_held_to_the_integer_its_reference_missed(tmp_path):
     candidate = small_gap_run("QUEER_BERRY", tmp_path / "candidate", berry_mesh=12, path_curvature=False)
     reference = copy(candidate, tmp_path / "reference")
@@ -281,9 +349,7 @@ def test_a_berry_run_is_not_held_to_the_integer_its_reference_missed(tmp_path):
     assert berry["chern_wilson"] == 1
     del berry["chern_cells"]
     berry.update(chern_wilson=0, chern_wilson_raw=0.0, chern_kubo_converged=True)
-    kept = [i for i, code in enumerate(document["warning_codes"]) if code != parity.WARN_KUBO_UNCONVERGED]
-    for key in ("warnings", "warning_codes"):
-        document[key] = [document[key][i] for i in kept]
+    drop_warning(document, parity.WARN_KUBO_UNCONVERGED)
     write(reference / QUEER_RESULTS, document)
     report = compare("QUEER_BERRY", reference, candidate)
     assert report["verdict"] == PASS_DOCUMENTED, report["summary"]

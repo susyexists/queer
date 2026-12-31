@@ -9,14 +9,14 @@ on the first point's eigenvectors at the lifted point k + G without any extra
 closing phase. These links equal PythTB's cell-periodic (convention I) links.
 
 Next to a gap closing the curvature sits in spots narrower than the points along
-any loop: :func:`chern_cells` follows it there.
+any loop: :func:`chern_cells` follows it there, for the Chern number and for Z2.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from ..physics.topology import chern_from_phases, plane_axes, steep_midpoints, z2_from_wcc
+from ..physics.topology import chern_from_phases, kramers_phase_sum, plane_axes, steep_midpoints, z2_from_wcc
 from .geometry import _loops, wilson_loop
 from .result import ObservableResult
 
@@ -28,6 +28,11 @@ CELL_FLUX = 0.02
 # and so is one along whose edges a filled state keeps less than this of itself (the smallest singular
 # value of the overlap): a whole quantum in one cell leaves no phase, but turns the states around it.
 CELL_LINK = 0.9
+# The edges of half a time-reversal-invariant plane are lines, where closer points cost little: their
+# Wilson loops are to give each centre, not only the sum.
+LINE_LINK = 0.99
+# Centres are Kramers pairs while less than this part of the circle lies inside the pairs.
+KRAMERS_SPLIT = 0.1
 
 __all__ = [
     "CHERN_INTEGER_TOL",
@@ -112,6 +117,10 @@ def _integer(value, name, minimum):
     return int(value)
 
 
+def _reversal_plane(value) -> bool:
+    return abs(value) < 1e-9 or abs(value - 0.5) < 1e-9
+
+
 def chern_cells(
     model,
     fixed_axis: int,
@@ -121,9 +130,10 @@ def chern_cells(
     cells: int = 60,
     max_halvings: int = 20,
     max_cells: int = 60_000,
+    z2: bool = False,
     execution=None,
 ) -> ObservableResult:
-    """Chern number of the plane k_fixed = value from the Berry flux of cells, small where it gathers.
+    """Chern number and optional Z2 of the plane k_fixed = value from the Berry flux of cells.
 
     The flux of a cell is the Berry phase around its four corners. The plane starts in ``cells x
     cells`` cells, and a cell is quartered when it holds more than ``CELL_FLUX`` of a quantum or when
@@ -139,15 +149,31 @@ def chern_cells(
     out: a closing on their edge makes it half a quantum, which each side could round to its own sign.
     ``converged`` says that no cell is left to quarter: after ``max_halvings`` rounds or ``max_cells``
     cells the rest stay as they are.
+
+    With ``z2`` the flux F of the half plane 0 <= k_b <= 1/2 also gives the Z2 index of an even number
+    of bands on a time-reversal-invariant plane (value 0 or 1/2; elsewhere ``z2`` is left out). F is
+    the sum of the Wannier centres on k_b = 0 less that on k_b = 1/2, modulo 1. On these two lines
+    time reversal pairs the centres, which makes their sum P one modulo 2
+    (:func:`~queer.physics.topology.kramers_phase_sum`), and Z2 = P(0) - P(1/2) - F modulo 2: whether
+    the centres change partners in between. The loops of the lines take points until the filled states
+    keep ``LINE_LINK`` of themselves from one to the next. ``z2_converged`` says that cells and lines
+    are settled, the Chern number is 0 and the centres are pairs: ``kramers_split``, the part of the
+    circle inside them, lies below ``KRAMERS_SPLIT``. ``cells`` is rounded up to an even number, so
+    that k_b = 1/2 and every time-reversal-invariant momentum is a corner.
     """
     a, b = plane_axes(fixed_axis)
     count = _integer(occupied_bands, "occupied_bands", 1)
     start = _integer(cells, "cells", 3)
+    want_z2 = bool(z2) and _reversal_plane(float(value)) and count % 2 == 0
+    if want_z2:
+        start += start % 2
     halvings = _integer(max_halvings, "max_halvings", 0)
     most = _integer(max_cells, "max_cells", 1)
     corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
     # The four edges of a cell: the corner each starts from, its axis and its sense on the way around.
     starts, axes, senses = np.array([[0, 0], [1, 0], [0, 1], [0, 0]]), [0, 1, 0, 1], [1, 1, -1, -1]
+    # Flux of the midpoints of edges on k_b = 0 and 1/2, by line, corners per turn and place.
+    on_lines: dict[tuple[float, int, int], float] = {}
 
     def flux(points):
         """Berry phase over 2 pi around each closed polygon (polygon, corner, 2), and its smallest overlap."""
@@ -157,29 +183,75 @@ def chern_cells(
         return np.array([item[1] for item in around]) / (2.0 * np.pi), np.array([item[3] for item in around])
 
     def corner_flux(lower, per_turn):
-        """Flux between the outer edges of these cells and the same edges by way of their midpoints."""
+        """Flux between the outer edges of these cells and the same edges by way of their midpoints.
+
+        Of all of them and of those in the half k_b < 1/2, whose outer edges include the two lines.
+        """
         first = np.mod(lower[:, None] + starts, per_turn).reshape(-1, 2)
         keys = np.column_stack((np.tile(axes, len(lower)), first))
         edges, which = np.unique(keys, axis=0, return_inverse=True)
-        sense = np.bincount(which.ravel(), np.tile(senses, len(lower)))
-        edges, sense = edges[sense != 0], sense[sense != 0]
+        around = np.tile(senses, len(lower))
+        below = around * np.repeat(want_z2 & (2 * lower[:, 1] < per_turn), 4)
+        sense = np.stack([np.bincount(which.ravel(), part) for part in (around, below)])
+        outer = sense.any(axis=0)
+        edges, sense = edges[outer], sense[:, outer]
         if not len(edges):
-            return 0.0
+            return np.zeros(2)
         first, step = edges[:, 1:], np.eye(2)[edges[:, 0]]
-        return float(sense @ flux(np.stack((first, first + 0.5 * step, first + step), axis=1) / per_turn)[0])
+        phases = flux(np.stack((first, first + 0.5 * step, first + step), axis=1) / per_turn)[0]
+        for (axis, x, y), phase in zip(edges.tolist(), phases.tolist()):
+            if want_z2 and axis == 0 and 2 * y in (0, per_turn):
+                on_lines[y / per_turn, per_turn, x] = phase
+        return sense @ phases
+
+    def summed(values, lower, per_turn):
+        """Sum over cells: all of them, and those in the half k_b < 1/2."""
+        return np.array([values.sum(), values[2 * lower[:, 1] < per_turn].sum()])
+
+    def line(at):
+        """The loop k_b = at: sum of its paired centres, their split, smallest link, points, settled or not.
+
+        The pairs are those of the loop through every point. Off their sum goes the phase the added
+        points bring: the flux of the cells closes on the loop through the ``start`` corners. Where the
+        cells quartered at that edge too, it is the phase they took: a closing there makes it half a
+        quantum, of either sign. An edge and its time-reversed one are halved together, which keeps the
+        pairs exact.
+        """
+        index, per_turn, added, taken = np.arange(start), start, 0.0, start
+        kept: list[np.ndarray] = []
+        for halving in range(halvings + 1):
+            along = np.stack((index, index + 0.5, index + 1), axis=1) / per_turn
+            held, links = flux(np.stack((along, np.full_like(along, at)), axis=-1))
+            weak = links < LINE_LINK
+            weak |= weak[::-1]
+            if not weak.any() or halving == halvings or taken + weak.sum() > most:
+                break
+            taken += int(weak.sum())
+            kept.append(along[~weak, 0])
+            added += sum(
+                on_lines.get((at, per_turn, place), phase)
+                for place, phase in zip(index[weak].tolist(), held[weak].tolist())
+            )
+            index, per_turn = (2 * index[weak][:, None] + [0, 1]).ravel(), 2 * per_turn
+        points = np.sort(np.concatenate([*kept, along[:, 0]]))
+        loop = np.full((1, len(points), 3), float(value))
+        loop[0, :, a], loop[0, :, b] = points, at
+        ((centres, _, _, link),) = _loops(model, loop, occupied_bands=count, execution=execution)
+        paired, split = kramers_phase_sum(centres)
+        return paired - added, split, link, len(points), not weak.any()
 
     # Corners are counted in steps of 1 / per_turn, so that neighbours name a shared edge alike.
     lower = np.stack(np.meshgrid(*2 * (np.arange(start),), indexing="ij"), axis=-1).reshape(-1, 2)
-    per_turn, total, computed = start, 0.0, 0
+    per_turn, totals, computed = start, np.zeros(2), 0
     for halving in range(halvings + 1):
         held, links = flux((lower[:, None] + corners) / per_turn)
         computed += len(lower)
         large = (np.abs(held) > CELL_FLUX) | (links < CELL_LINK)
         if not large.any() or halving == halvings or computed + 4 * large.sum() > most:
             break
-        total += float(held[~large].sum()) - corner_flux(lower[large], per_turn)
+        totals += summed(held[~large], lower[~large], per_turn) - corner_flux(lower[large], per_turn)
         lower, per_turn = (2 * lower[large][:, None] + corners).reshape(-1, 2), 2 * per_turn
-    total += float(held.sum())
+    total, half = (totals + summed(held, lower, per_turn)).tolist()
     chern = int(round(total))
     arrays = {
         "chern": np.asarray(chern),
@@ -188,6 +260,19 @@ def chern_cells(
         "smallest_link": np.asarray(float(links.min())),
         "converged": np.asarray(bool(not large.any() and abs(total - chern) < CHERN_INTEGER_TOL)),
     }
+    lines = [line(at) for at in (0.0, 0.5)] if want_z2 else []
+    if want_z2:
+        switches = lines[0][0] - lines[1][0] - half
+        split = max(item[1] for item in lines)
+        settled = bool(arrays["converged"]) and all(item[4] for item in lines)
+        settled = settled and abs(switches - round(switches)) < CHERN_INTEGER_TOL
+        arrays.update(
+            z2=np.asarray(int(round(switches)) % 2),
+            z2_raw=np.asarray(switches),
+            z2_converged=np.asarray(settled and chern == 0 and split < KRAMERS_SPLIT),
+            kramers_split=np.asarray(split),
+            smallest_line_link=np.asarray(min(item[2] for item in lines)),
+        )
     return ObservableResult(
         arrays,
         dict.fromkeys(arrays, ()),
@@ -200,6 +285,8 @@ def chern_cells(
             "computed_cells": computed,
             "smallest_cell": 1.0 / per_turn,
             "occupied_bands": count,
+            "z2_computed": want_z2,
+            "line_points": [item[3] for item in lines],
             "chern_convention": "C = (1/2pi) sum of the cells' phases, positive from axis a to axis b",
         },
     )
@@ -236,7 +323,9 @@ def wilson_plane(
 
     With ``z2`` on a time-reversal-invariant plane (value 0 or 1/2), the
     largest-gap rule runs over t in [0, 1/2] and an ambiguous flow also refines
-    (every interval, when adaptive).
+    (every interval, when adaptive). Its flag knows the centres as the loops give
+    them: next to a gap closing between their points, or between two of them, the
+    Z2 can be wrong with no ambiguity, and ``chern_cells(z2=True)`` tells.
     """
     if refinement not in ("doubling", "adaptive"):
         raise ValueError("refinement must be 'doubling' or 'adaptive'")
@@ -253,8 +342,7 @@ def wilson_plane(
     if not np.isfinite(tolerance) or tolerance < 0:
         raise ValueError("z2_pos_tol must be finite and nonnegative")
     loop_count = _integer(loop_points, "loop_points", 3)
-    trim_plane = abs(value) < 1e-9 or abs(value - 0.5) < 1e-9
-    want_z2 = bool(z2) and trim_plane
+    want_z2 = bool(z2) and _reversal_plane(value)
 
     def evaluate(transverse):
         result = wilson_loop(

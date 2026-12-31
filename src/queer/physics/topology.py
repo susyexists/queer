@@ -80,6 +80,25 @@ def largest_gap_midpoint(centres) -> tuple[float, float]:
     return float((x[index] + gaps[index] / 2.0) % 1.0), float(gaps[index])
 
 
+def kramers_phase_sum(centres) -> tuple[float, float]:
+    """Sum modulo 2 of Wannier centres in Kramers pairs, and the part of the circle inside the pairs.
+
+    A sum of centres is defined modulo 1. Two equal ones add up to twice a centre, which is defined
+    modulo 2: on a time-reversal-invariant line that is what tells one Z2 from the other. The
+    centres pair with their neighbours on the circle in the one of two ways that leaves less of it
+    inside the pairs: 0 with time reversal, 1/2 where nothing tells the two ways apart.
+    """
+    x = np.sort(np.mod(np.asarray(centres, float), 1.0))
+    if x.ndim != 1 or len(x) % 2 or not np.isfinite(x).all():
+        raise ValueError("Kramers pairs need an even number of finite centres")
+    if not len(x):
+        return 0.0, 0.0
+    gaps = np.diff(np.append(x, x[0] + 1.0))
+    inside, between = float(gaps[0::2].sum()), float(gaps[1::2].sum())
+    # In the second way the last centre pairs with the first one a turn further on.
+    return float((x.sum() + (between < inside)) % 2.0), min(inside, between)
+
+
 def z2_from_wcc(wcc_flow: Iterable, pos_tol: float = 0.01) -> Z2Flow:
     """Z2 from the WCC flow over t in [0, 1/2] of a time-reversal-invariant plane.
 
