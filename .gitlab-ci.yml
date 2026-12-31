@@ -1,6 +1,8 @@
 # The development pipeline: it runs once per merge request. Merges are fast-forward
-# only, so the commit that lands on main is the one tested here. A release is a v* tag
-# on GitHub, where .github/workflows/release.yml tests, builds and publishes it.
+# only, so the commit that lands on main is the one tested here. For a release, push main and
+# its v* tag to GitHub, where .github/workflows/release.yml tests, builds and publishes it.
+# The tests that force an AVX-512 kernel of OpenBLAS are skipped on a machine without it: read
+# the skipped count here, and let the release run be the one that has them.
 
 stages: [test, distribution]
 
