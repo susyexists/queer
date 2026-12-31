@@ -1137,7 +1137,10 @@ def run_under_kernel(kernel, directory, what, defect=""):
         timeout=900,
     )
     if result.returncode < 0:
-        pytest.skip(f"OpenBLAS's {kernel} kernel does not run on this host (signal {-result.returncode})")
+        reason = f"OpenBLAS's {kernel} kernel does not run on this host (signal {-result.returncode})"
+        if os.environ.get("QUEER_REQUIRE_KERNELS"):
+            pytest.fail(reason)
+        pytest.skip(reason)
     assert result.returncode == 0, result.stderr[-3000:]
     return Path(directory)
 
@@ -1304,6 +1307,7 @@ def vertex_sets(*runs):
         ("square", "", ""),
     ],
 )
+@pytest.mark.avx512
 def test_a_symmetric_model_on_two_blas_kernels_is_not_comparable_for_its_identified_reason(
     kernel_run, what, point, mechanism
 ):
@@ -1326,6 +1330,7 @@ def test_a_symmetric_model_on_two_blas_kernels_is_not_comparable_for_its_identif
     "defect, fragment",
     [("threshold", "differ outside the"), ("dropped", "outside their rules' bounds")],
 )
+@pytest.mark.avx512
 def test_a_defect_in_the_candidates_mesh_decisions_fails_in_one_numeric_environment(
     kernel_run, what, defect, fragment
 ):
@@ -1380,6 +1385,7 @@ def forge_ties(directory, rounds):
     edit(directory, mutate)
 
 
+@pytest.mark.avx512
 def test_a_forged_tie_record_decides_nothing(kernel_run, tmp_path):
     """A defective candidate whose record is forged to call its decisions tied still fails in the
     reference's environment, and an honest run of another kernel whose real tie is struck from its record is
@@ -1405,6 +1411,7 @@ def test_a_forged_tie_record_decides_nothing(kernel_run, tmp_path):
 
 
 @pytest.mark.parametrize("what", ["symmetric", "mirror"])
+@pytest.mark.avx512
 def test_a_driver_reference_leaves_a_mesh_difference_not_comparable(kernel_run, tmp_path, what):
     """The driver records its numpy build but no BLAS build: equal records pass and say what they leave
     unestablished, and any mesh difference (a defect or another kernel's rounding) is not comparable, with
@@ -1421,6 +1428,7 @@ def test_a_driver_reference_leaves_a_mesh_difference_not_comparable(kernel_run, 
         assert MESH_ROUNDING in detail and REMEDY in detail and "unrecorded" in detail
 
 
+@pytest.mark.avx512
 def test_each_run_records_its_numeric_environment(kernel_run):
     """Python, numpy, SciPy, the machine, numpy's SIMD targets and every BLAS library with its core type."""
     first, second = kernel_run("Sandybridge", "symmetric"), kernel_run("SkylakeX", "symmetric")

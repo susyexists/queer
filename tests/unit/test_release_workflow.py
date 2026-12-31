@@ -37,7 +37,7 @@ def test_publish_job_releases_the_built_files_and_their_checksums():
     publish = JOBS["publish"]
     assert WORKFLOW["permissions"] == {"contents": "read"}
     assert publish["permissions"] == {"contents": "write"}
-    assert {"acceptance", "backend-acceptance", "release"} <= set(publish["needs"])
+    assert {"acceptance", "backend-acceptance", "kernels", "release"} <= set(publish["needs"])
     download = publish["steps"][0]
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"]["name"] == JOBS["release"]["steps"][-1]["with"]["name"]
@@ -51,7 +51,19 @@ def test_publish_job_releases_the_built_files_and_their_checksums():
 
 
 def test_the_release_waits_for_its_acceptance_jobs():
-    assert JOBS["release"]["needs"] == ["acceptance", "backend-acceptance"]
+    assert JOBS["release"]["needs"] == ["acceptance", "backend-acceptance", "kernels"]
+
+
+def test_a_release_needs_a_machine_that_ran_the_avx512_tests():
+    assert JOBS["kernels"]["uses"] == "./.github/workflows/kernels.yml"
+    jobs = yaml.safe_load((ROOT / ".github/workflows/kernels.yml").read_text())["jobs"]
+    assert jobs["attempt"]["env"]["QUEER_REQUIRE_KERNELS"]  # there a skipped kernel is a failure
+    assert any("pytest -m avx512" in step.get("run", "") for step in jobs["attempt"]["steps"])
+    assert jobs["tested"]["needs"] == "attempt" and "-ge 1" in jobs["tested"]["steps"][-1]["run"]
+    source = (ROOT / "tests/numerical/test_generator_qgeom.py").read_text()
+    tests = re.split(r"\n(?=@pytest|def |class )", source)
+    marked = "".join(tests[i + 1] for i, part in enumerate(tests) if part.strip() == "@pytest.mark.avx512")
+    assert marked.count('"SkylakeX"') == source.count('"SkylakeX"') > 0
 
 
 def test_every_pipeline_uses_the_one_supported_python():
@@ -61,6 +73,7 @@ def test_every_pipeline_uses_the_one_supported_python():
         ".gitlab-ci.yml",
         ".github/workflows/release.yml",
         ".github/workflows/backend-acceptance.yml",
+        ".github/workflows/kernels.yml",
     ):
         assert set(re.findall(r"--python (\S+)", (ROOT / path).read_text())) == {"3.13"}, path
 

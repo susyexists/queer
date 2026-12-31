@@ -53,6 +53,7 @@ markers = [
   "paper: finite-field paper reference anchors and digitized maps",
   "slow: convergence and independent time-domain acceptance",
   "precision: optional extended-precision numerical acceptance",
+  "avx512: needs a processor with AVX-512, for OpenBLAS's SkylakeX kernel",
 ]
 
 [tool.ruff]
