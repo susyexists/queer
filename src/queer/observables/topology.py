@@ -135,8 +135,10 @@ def chern_cells(
     the wrong sign.
 
     Where a quartered cell meets a whole one, the phase of the corner between them is taken off, so
-    ``chern_raw`` is an integer but for rounding. ``converged`` says that no cell is left to quarter:
-    after ``max_halvings`` rounds or ``max_cells`` cells the rest stay as they are.
+    ``chern_raw`` is an integer but for rounding. Between two quartered cells it cancels and is left
+    out: a closing on their edge makes it half a quantum, which each side could round to its own sign.
+    ``converged`` says that no cell is left to quarter: after ``max_halvings`` rounds or ``max_cells``
+    cells the rest stay as they are.
     """
     a, b = plane_axes(fixed_axis)
     count = _integer(occupied_bands, "occupied_bands", 1)
@@ -144,6 +146,8 @@ def chern_cells(
     halvings = _integer(max_halvings, "max_halvings", 0)
     most = _integer(max_cells, "max_cells", 1)
     corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+    # The four edges of a cell: the corner each starts from, its axis and its sense on the way around.
+    starts, axes, senses = np.array([[0, 0], [1, 0], [0, 1], [0, 0]]), [0, 1, 0, 1], [1, 1, -1, -1]
 
     def flux(points):
         """Berry phase over 2 pi around each closed polygon (polygon, corner, 2), and its smallest overlap."""
@@ -152,22 +156,29 @@ def chern_cells(
         around = _loops(model, loops, occupied_bands=count, execution=execution)
         return np.array([item[1] for item in around]) / (2.0 * np.pi), np.array([item[3] for item in around])
 
-    lower = np.stack(np.meshgrid(*2 * (np.arange(start) / start,), indexing="ij"), axis=-1).reshape(-1, 2)
-    side, total, computed = 1.0 / start, 0.0, 0
+    def corner_flux(lower, per_turn):
+        """Flux between the outer edges of these cells and the same edges by way of their midpoints."""
+        first = np.mod(lower[:, None] + starts, per_turn).reshape(-1, 2)
+        keys = np.column_stack((np.tile(axes, len(lower)), first))
+        edges, which = np.unique(keys, axis=0, return_inverse=True)
+        sense = np.bincount(which.ravel(), np.tile(senses, len(lower)))
+        edges, sense = edges[sense != 0], sense[sense != 0]
+        if not len(edges):
+            return 0.0
+        first, step = edges[:, 1:], np.eye(2)[edges[:, 0]]
+        return float(sense @ flux(np.stack((first, first + 0.5 * step, first + step), axis=1) / per_turn)[0])
+
+    # Corners are counted in steps of 1 / per_turn, so that neighbours name a shared edge alike.
+    lower = np.stack(np.meshgrid(*2 * (np.arange(start),), indexing="ij"), axis=-1).reshape(-1, 2)
+    per_turn, total, computed = start, 0.0, 0
     for halving in range(halvings + 1):
-        around = lower[:, None] + side * corners
-        held, links = flux(around)
-        computed += len(around)
+        held, links = flux((lower[:, None] + corners) / per_turn)
+        computed += len(lower)
         large = (np.abs(held) > CELL_FLUX) | (links < CELL_LINK)
         if not large.any() or halving == halvings or computed + 4 * large.sum() > most:
             break
-        total += float(held[~large].sum())
-        parents = around[large]
-        following = np.roll(parents, -1, axis=1)
-        edges = np.stack((parents, 0.5 * (parents + following), following), axis=2)
-        total -= float(flux(edges.reshape(-1, 3, 2))[0].sum())
-        side /= 2.0
-        lower = (lower[large][:, None] + side * corners).reshape(-1, 2)
+        total += float(held[~large].sum()) - corner_flux(lower[large], per_turn)
+        lower, per_turn = (2 * lower[large][:, None] + corners).reshape(-1, 2), 2 * per_turn
     total += float(held.sum())
     chern = int(round(total))
     arrays = {
@@ -187,7 +198,7 @@ def chern_cells(
             "value": float(value),
             "cells": start,
             "computed_cells": computed,
-            "smallest_cell": side,
+            "smallest_cell": 1.0 / per_turn,
             "occupied_bands": count,
             "chern_convention": "C = (1/2pi) sum of the cells' phases, positive from axis a to axis b",
         },

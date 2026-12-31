@@ -95,6 +95,21 @@ def test_the_cells_see_a_whole_quantum_in_one_of_them(half_gap, closing):
         assert float(found["smallest_link"]) >= topology.CELL_LINK
 
 
+@pytest.mark.parametrize("half_gap", [1e-3, 1e-5])
+@pytest.mark.parametrize("cells", [24, 60])
+@pytest.mark.parametrize(
+    "closing",
+    [(0.21, 0.5), (0.4021, 1 / 3), (0.5, 0.21), (0.0, 0.3117), (0.3117, 0.0), (0.25, 0.0), (0.5, 0.5)],
+)
+def test_a_closing_on_the_edge_of_two_cells_counts_once(half_gap, cells, closing):
+    """There the phase over the edge's midpoint is half a quantum, with a sign that rounding picks."""
+    for side, expected in ((1, 1), (-1, 0)):
+        model = moved(qwz(-2.0 + side * half_gap), (*closing, 0.0))
+        found = chern_cells(model, 2, occupied_bands=1, cells=cells)
+        assert int(found["chern"]) == expected and bool(found["converged"])
+        assert abs(float(found["chern_raw"]) - expected) < 1e-9
+
+
 def test_the_phase_alone_misses_a_whole_quantum(monkeypatch):
     monkeypatch.setattr(topology, "CELL_LINK", 0.0)
     model = moved(quadratic_touching(1e-6), (0.5 / 24, 0.5 / 24, 0.0))
