@@ -17,6 +17,26 @@ def qwz(mass, lattice=None, centres=None):
     return WannierModel(translations, hopping, lattice=lattice, centres=centres)
 
 
+def quadratic_touching(mass):
+    """d = (cos kx - cos ky, sin kx sin ky, 2 - m - cos kx - cos ky), both orbitals on one site mid-cell.
+
+    The gap closes at Gamma with m, the bands touching quadratically: |C| = 2 for 0 < m < 4, 0 for m < 0.
+    """
+    x, y, z = PAULI
+    translations = [[0, 0, 0]] + [[i, j, 0] for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+    translations += [[1, -1, 0], [-1, 1, 0], [1, 1, 0], [-1, -1, 0]]
+    hopping = [(2 - mass) * z, *[(x - z) / 2] * 2, *[(-x - z) / 2] * 2, *[y / 4] * 2, *[-y / 4] * 2]
+    centres = np.array([[0.0, 0.0, 5.0]] * 2)
+    return WannierModel(translations, hopping, lattice=np.diag([1.0, 1.0, 10.0]), centres=centres)
+
+
+def moved(model, k):
+    """The model with its bands moved by the fractional ``k``: what sat at Gamma sits there."""
+    phases = np.exp(-2j * np.pi * (model.translations @ np.asarray(k, float)))
+    hopping = phases[:, None, None] * model.hopping_matrices
+    return WannierModel(model.translations, hopping, lattice=model.lattice, centres=model.centres)
+
+
 def rice_mele(v, w, staggered=0.0, stacking=0.3):
     """Chains along a1 with A at x = 0 and B at x = a1/2, stacked along a2."""
     translations = np.array([[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]])

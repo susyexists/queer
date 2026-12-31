@@ -17,7 +17,7 @@ for _module, _names in {
         "reduce_basis",
     ),
     "surface": ("surface_state", "slab_edge_spectrum"),
-    "topology": ("wilson_plane",),
+    "topology": ("chern_cells", "wilson_plane"),
     "nodes": ("pairs_near_fermi", "weyl_points"),
     "unfolding": ("bandunfolding", "bandunfolding_spin_texture"),
     "geometry": (

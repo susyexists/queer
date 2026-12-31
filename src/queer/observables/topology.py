@@ -7,6 +7,9 @@ occupied overlaps through the model's basis overlap, which for Wannier centres
 without position matrices is the exact diagonal embedding, and the loop closes
 on the first point's eigenvectors at the lifted point k + G without any extra
 closing phase. These links equal PythTB's cell-periodic (convention I) links.
+
+Next to a gap closing the curvature sits in spots narrower than the points along
+any loop: :func:`chern_cells` follows it there.
 """
 
 from __future__ import annotations
@@ -14,15 +17,21 @@ from __future__ import annotations
 import numpy as np
 
 from ..physics.topology import chern_from_phases, plane_axes, steep_midpoints, z2_from_wcc
-from .geometry import wilson_loop
+from .geometry import _loops, wilson_loop
 from .result import ObservableResult
 
 # A plane's winding counts as resolved when every transverse Berry-phase step is
 # below pi/2 and the summed winding lies this close to an integer.
 CHERN_INTEGER_TOL = 0.05
+# A cell that holds more of a flux quantum than this is quartered,
+CELL_FLUX = 0.02
+# and so is one along whose edges a filled state keeps less than this of itself (the smallest singular
+# value of the overlap): a whole quantum in one cell leaves no phase, but turns the states around it.
+CELL_LINK = 0.9
 
 __all__ = [
     "CHERN_INTEGER_TOL",
+    "chern_cells",
     "plane_axes",
     "plane_kpoints",
     "plane_loops",
@@ -101,6 +110,99 @@ def _integer(value, name, minimum):
     if isinstance(value, bool) or int(value) != value or value < minimum:
         raise ValueError(f"{name} must be an integer of at least {minimum}")
     return int(value)
+
+
+def chern_cells(
+    model,
+    fixed_axis: int,
+    value: float = 0.0,
+    *,
+    occupied_bands: int,
+    cells: int = 60,
+    max_halvings: int = 20,
+    max_cells: int = 60_000,
+    execution=None,
+) -> ObservableResult:
+    """Chern number of the plane k_fixed = value from the Berry flux of cells, small where it gathers.
+
+    The flux of a cell is the Berry phase around its four corners. The plane starts in ``cells x
+    cells`` cells, and a cell is quartered when it holds more than ``CELL_FLUX`` of a quantum or when
+    its occupied states turn along an edge (an overlap below ``CELL_LINK``). Around a gap closing they
+    turn by a whole angle, so a cell that holds one shows it at any size; the quarters settle the
+    sign, which hangs on the gap at the closing itself. The phase alone would miss a quadratic
+    touching: its whole quantum is a phase of 2 pi. A Wilson loop cannot follow either: its points
+    keep their distance, and where that exceeds the spot's width the loops on either side can agree on
+    the wrong sign.
+
+    Where a quartered cell meets a whole one, the phase of the corner between them is taken off, so
+    ``chern_raw`` is an integer but for rounding. Between two quartered cells it cancels and is left
+    out: a closing on their edge makes it half a quantum, which each side could round to its own sign.
+    ``converged`` says that no cell is left to quarter: after ``max_halvings`` rounds or ``max_cells``
+    cells the rest stay as they are.
+    """
+    a, b = plane_axes(fixed_axis)
+    count = _integer(occupied_bands, "occupied_bands", 1)
+    start = _integer(cells, "cells", 3)
+    halvings = _integer(max_halvings, "max_halvings", 0)
+    most = _integer(max_cells, "max_cells", 1)
+    corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+    # The four edges of a cell: the corner each starts from, its axis and its sense on the way around.
+    starts, axes, senses = np.array([[0, 0], [1, 0], [0, 1], [0, 0]]), [0, 1, 0, 1], [1, 1, -1, -1]
+
+    def flux(points):
+        """Berry phase over 2 pi around each closed polygon (polygon, corner, 2), and its smallest overlap."""
+        loops = np.full((*points.shape[:2], 3), float(value))
+        loops[:, :, [a, b]] = points
+        around = _loops(model, loops, occupied_bands=count, execution=execution)
+        return np.array([item[1] for item in around]) / (2.0 * np.pi), np.array([item[3] for item in around])
+
+    def corner_flux(lower, per_turn):
+        """Flux between the outer edges of these cells and the same edges by way of their midpoints."""
+        first = np.mod(lower[:, None] + starts, per_turn).reshape(-1, 2)
+        keys = np.column_stack((np.tile(axes, len(lower)), first))
+        edges, which = np.unique(keys, axis=0, return_inverse=True)
+        sense = np.bincount(which.ravel(), np.tile(senses, len(lower)))
+        edges, sense = edges[sense != 0], sense[sense != 0]
+        if not len(edges):
+            return 0.0
+        first, step = edges[:, 1:], np.eye(2)[edges[:, 0]]
+        return float(sense @ flux(np.stack((first, first + 0.5 * step, first + step), axis=1) / per_turn)[0])
+
+    # Corners are counted in steps of 1 / per_turn, so that neighbours name a shared edge alike.
+    lower = np.stack(np.meshgrid(*2 * (np.arange(start),), indexing="ij"), axis=-1).reshape(-1, 2)
+    per_turn, total, computed = start, 0.0, 0
+    for halving in range(halvings + 1):
+        held, links = flux((lower[:, None] + corners) / per_turn)
+        computed += len(lower)
+        large = (np.abs(held) > CELL_FLUX) | (links < CELL_LINK)
+        if not large.any() or halving == halvings or computed + 4 * large.sum() > most:
+            break
+        total += float(held[~large].sum()) - corner_flux(lower[large], per_turn)
+        lower, per_turn = (2 * lower[large][:, None] + corners).reshape(-1, 2), 2 * per_turn
+    total += float(held.sum())
+    chern = int(round(total))
+    arrays = {
+        "chern": np.asarray(chern),
+        "chern_raw": np.asarray(total),
+        "largest_cell_flux": np.asarray(float(np.abs(held).max())),
+        "smallest_link": np.asarray(float(links.min())),
+        "converged": np.asarray(bool(not large.any() and abs(total - chern) < CHERN_INTEGER_TOL)),
+    }
+    return ObservableResult(
+        arrays,
+        dict.fromkeys(arrays, ()),
+        dict.fromkeys(arrays, "1"),
+        {
+            "observable": "chern_cells",
+            "fixed_axis": int(fixed_axis),
+            "value": float(value),
+            "cells": start,
+            "computed_cells": computed,
+            "smallest_cell": 1.0 / per_turn,
+            "occupied_bands": count,
+            "chern_convention": "C = (1/2pi) sum of the cells' phases, positive from axis a to axis b",
+        },
+    )
 
 
 def wilson_plane(

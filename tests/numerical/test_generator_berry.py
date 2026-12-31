@@ -14,7 +14,7 @@ import json
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from tight_binding_models import cell_periodic_operators, haldane, kane_mele, qwz
+from tight_binding_models import cell_periodic_operators, haldane, kane_mele, moved, qwz
 from wannier90_files import Wannier90Job
 
 from queer.compat.generator import berry as berry_step
@@ -242,6 +242,7 @@ def test_bands_mode_gives_the_kubo_chern_number_bounded_by_the_quantum_weight(tm
         "chern_wilson_raw",
         "chern_wilson_converged",
         "chern_kubo_converged",
+        "chern_cells",
         "quantum_weight",
         "quantum_weight_bound_ok",
         "path_file",
@@ -307,6 +308,21 @@ def test_a_coarse_mesh_says_the_kubo_integral_has_not_reached_the_wilson_integer
         f"{need}x{need} would resolve it"
     )
     assert [path for path, _, _ in outputs(document)] == ["Out/berry_k3_0.json", "Out/berry_k3_0.png"]
+
+
+@pytest.mark.parametrize(("side", "chern"), [(1, 1), (-1, 0)])
+def test_a_gap_below_a_mev_has_the_right_chern_number(tmp_path, side, chern):
+    """Loops of the driver's 81 points wind 0 times on both sides of this closing, resolved."""
+    write_model(tmp_path, moved(qwz_layer(-2.0 + side * 2e-4), [0.5 / 81, 0.5 / 62, 0.0]))
+    code, document = run_berry(tmp_path, quantum_metric=False, path_curvature=False)
+    assert code == EXIT_OK, document.get("error")
+    berry = document["berry"]
+    assert berry["occupation"] == "bands" and berry["occupation_info"]["isolation_meV"] < 0.5
+    assert berry["chern_wilson"] == chern and berry["chern_wilson_converged"] is True
+    assert berry["chern_wilson_raw"] == pytest.approx(chern, abs=1e-9)
+    # The coarse Kubo mesh misses the spot, which the step can only say against the right integer.
+    assert berry["chern_kubo_converged"] is (abs(berry["chern_kubo"] - chern) < 0.05)
+    assert berry["chern_cells"]["smallest_cell"] < 1 / 1000
 
 
 def test_a_missing_path_skips_the_path_curvature_with_a_warning(tmp_path):

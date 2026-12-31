@@ -3,11 +3,13 @@
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
-from tight_binding_models import kane_mele, qwz, rice_mele
+from tight_binding_models import kane_mele, moved, quadratic_touching, qwz, rice_mele
 
 from queer.models.evaluation import states
+from queer.observables import topology
 from queer.observables.geometry import chern_number
 from queer.observables.topology import (
+    chern_cells,
     plane_kpoints,
     plane_loops,
     topology_planes,
@@ -54,6 +56,74 @@ def test_qwz_phase_diagram_from_wilson_loop_winding(mass, expected):
     assert result.metadata["loop_axis"] == 0 and result.metadata["transverse_axis"] == 1
     assert result["wcc"].shape == (24, 1) and result["berry_phase"].shape == (24,)
     assert "z2" not in result.arrays and result.metadata["z2_computed"] is False
+
+
+@pytest.mark.parametrize("mass,expected", [(-3, 0), (-1, 1), (1, -1), (3, 0)])
+def test_the_cells_give_the_qwz_phase_diagram(mass, expected):
+    result = chern_cells(qwz(mass), 2, occupied_bands=1, cells=24)
+    assert int(result["chern"]) == expected and bool(result["converged"])
+    assert abs(float(result["chern_raw"]) - expected) < 1e-9
+
+
+@pytest.mark.parametrize("half_gap", [1e-2, 2e-4, 1e-6])
+@pytest.mark.parametrize("side,expected", [(1, 1), (-1, 0)])
+def test_the_cells_follow_a_closing_gap_between_the_points_of_a_loop(half_gap, side, expected):
+    """At m = -2 + d the gap 2 d sits at Gamma, and the mass changes sign sqrt(2 d) away from it."""
+    # The closing goes to the middle between two points and two loops.
+    closing = np.array([0.5 / 81, 0.5 / 62, 0.0])
+    model = moved(qwz(-2.0 + side * half_gap), closing)
+    levels = model.energies(closing[None])[:, 0]
+    assert_allclose(levels[1] - levels[0], 2 * half_gap, rtol=1e-6)
+    result = chern_cells(model, 2, occupied_bands=1)
+    assert int(result["chern"]) == expected and bool(result["converged"])
+    assert abs(float(result["chern_raw"]) - expected) < 1e-9
+    assert result.metadata["computed_cells"] < 6000
+    if half_gap == 2e-4 and side == 1:
+        loops = wilson_plane(model, 2, occupied_bands=1, max_refinements=12, refinement="adaptive")
+        assert bool(loops["converged"]) and int(loops["chern"]) == 0  # what the cells are for
+
+
+@pytest.mark.parametrize("half_gap", [1e-2, 1e-6])
+@pytest.mark.parametrize("closing", [(0.5 / 24, 0.5 / 24), (0.5118, 0.9505), (0.5 / 24, 1e-4), (0.0, 0.0)])
+def test_the_cells_see_a_whole_quantum_in_one_of_them(half_gap, closing):
+    """A quadratic touching holds +-1 quantum, a phase of 2 pi that looks like none: its states turn."""
+    for side, expected in ((1, 2), (-1, 0)):
+        model = moved(quadratic_touching(side * half_gap), (*closing, 0.0))
+        found = chern_cells(model, 2, occupied_bands=1, cells=24)
+        assert abs(int(found["chern"])) == expected and bool(found["converged"])
+        assert abs(float(found["chern_raw"]) - int(found["chern"])) < 1e-9
+        assert float(found["smallest_link"]) >= topology.CELL_LINK
+
+
+@pytest.mark.parametrize("half_gap", [1e-3, 1e-5])
+@pytest.mark.parametrize("cells", [24, 60])
+@pytest.mark.parametrize(
+    "closing",
+    [(0.21, 0.5), (0.4021, 1 / 3), (0.5, 0.21), (0.0, 0.3117), (0.3117, 0.0), (0.25, 0.0), (0.5, 0.5)],
+)
+def test_a_closing_on_the_edge_of_two_cells_counts_once(half_gap, cells, closing):
+    """There the phase over the edge's midpoint is half a quantum, with a sign that rounding picks."""
+    for side, expected in ((1, 1), (-1, 0)):
+        model = moved(qwz(-2.0 + side * half_gap), (*closing, 0.0))
+        found = chern_cells(model, 2, occupied_bands=1, cells=cells)
+        assert int(found["chern"]) == expected and bool(found["converged"])
+        assert abs(float(found["chern_raw"]) - expected) < 1e-9
+
+
+def test_the_phase_alone_misses_a_whole_quantum(monkeypatch):
+    monkeypatch.setattr(topology, "CELL_LINK", 0.0)
+    model = moved(quadratic_touching(1e-6), (0.5 / 24, 0.5 / 24, 0.0))
+    found = chern_cells(model, 2, occupied_bands=1, cells=24)
+    assert bool(found["converged"]) and abs(int(found["chern"])) != 2
+
+
+def test_cells_that_may_not_shrink_enough_are_not_called_converged():
+    model = qwz(-2.0 + 1e-4)
+    assert not bool(chern_cells(model, 2, occupied_bands=1, cells=12, max_halvings=1)["converged"])
+    capped = chern_cells(model, 2, occupied_bands=1, cells=12, max_cells=200)
+    assert not bool(capped["converged"]) and capped.metadata["computed_cells"] <= 200
+    with pytest.raises(ValueError, match="cells"):
+        chern_cells(model, 2, occupied_bands=1, cells=2)
 
 
 def test_refinement_doubles_until_resolved_and_reuses_the_coarser_loops():

@@ -338,6 +338,13 @@ with its ambiguity flag, the Kramers pairing check at the TRIMs and the strong a
 weak indices of a 3D model. A plane is resolved when every Berry-phase step is
 below π/2 and C lies within 0.05 of an integer, and Z2 is unambiguous; otherwise
 n_t doubles, at most `max_refinements` times, reusing the loops already computed.
+The points along a loop stay where they are, so next to a gap closing a spot of
+curvature narrower than their step can pass between them with the wrong sign, in a
+plane that counts as resolved. `queer.observables.topology.chern_cells` sums the
+Berry phases around cells and quarters each that holds more than 0.02 of a quantum
+or along whose edges a filled state keeps less than 0.9 of itself. The second rule is
+for a quadratic touching: its whole quantum in one cell is a phase of 2π, which looks
+like none. The Chern numbers of TOPOLOGY and BERRY come from it.
 `topology_planes` and `trim_points` give the Generator's plane list (the layer
 plane in 2D; k_c = 0, ½ for c = 3, 1, 2 in 3D) and its TRIMs.
 
@@ -623,7 +630,8 @@ A difference removed by one of these rules is classed `agree_after_convention`.
 | Gap, band edges, isolation, Kramers splitting | 2 τ_E; a band edge found at another k-point with an energy within 2 τ_E is a documented tie, and so is the `is_direct` flag it flips when both runs' smallest direct gap equals their gap |
 | DOS, PDOS, DOS(E_F) | 1e-9 of the row's largest value. When δ_W > 0, eigenvalues may cross bin edges: a difference that conserves the states and stays within an L1 budget of 2 (N_bands N_k 2τ_E/ΔE + 1)/N_k is documented |
 | Fermi-surface contours | the same crossing bands; symmetric Hausdorff distance ≤ max(1e-9 \|b\|, 1e-6) in the stored coordinates (1/Å without 2π) |
-| Chern, Z2, convergence, crossings | equal, per plane matched by (fixed axis, value) |
+| Chern, Z2, convergence, crossings of the Wilson loops | equal, per plane matched by (fixed axis, value); a run that counts by cells records what its loops alone give in `wilson_loops` |
+| Reported Chern number and its convergence (TOPOLOGY `chern`, BERRY `chern_wilson`) | equal. Where one run counts by cells and the other by loops alone, a difference is documented if the cells converged and either had to shrink to below half the spacing of a loop's points or the loops reached no number |
 | Wannier charge centres | optimal circular matching ≤ 1e-9 per loop; Berry phases modulo 2π |
 | BERRY, bands mode | each map ≤ 1e-8 max\|X\| of its own quantity; Kubo Chern number ≤ 1e-8; quantum weight ≤ 1e-6 relative |
 | BERRY, fermi mode | the flagged set F holds the points where the maps disagree beyond 1e-8 max\|Ω\|: a level within τ_E of E_F, or an occupied-empty pair at the 1e-6 eV skip threshold, decides such a point. Its size is reported, it must be a minority of the points carrying curvature, and the integral must agree to 1e-8 + Σ_F (\|Ω_Q\| + \|Ω_P\|)/(n² 2π). Each document's integral must equal its own map |
@@ -666,9 +674,21 @@ that many bands below the DFT gap at every DFT k-point whose gap is wider than t
 `validation_warn_meV` and its own gap is open; the gap holding E_F within
 `fermi_tolerance_eV`. Each candidate's band edges and smallest direct gap are refined
 from the sampled mesh by a compass search (`refine_edges`), so `gap_floor_meV` alone
-tells a gap from a touching, and the refined gap isolates the set. TOPOLOGY and BERRY
-wind Wilson loops with adaptive transverse refinement; BERRY reports the winding
-beside the Kubo integral and the mesh that would resolve its curvature peak.
+tells a gap from a touching, and the refined gap isolates the set.
+
+TOPOLOGY and BERRY take the Chern number from `chern_cells`, not from Wilson loops as the
+driver does: beside a gap of a few meV the loops can wind a wrong number of times and look
+resolved. `chern_cells` in the plane's record (in `berry`) says how far the cells went.
+
+- TOPOLOGY: `chern` and `converged` are the cells'. The loops, with adaptive transverse
+  refinement, still give the Wannier-centre flow and Z2; `chern_raw` is their winding and
+  `wilson_loops` their own verdict. Where they do not carry the plane's Chern number, the
+  warning `wilson_flow_unresolved` says so and `z2_ambiguous` is true: raise `loop_points`.
+  Loops that miss curvature on both sides of a time-reversal-invariant plane can still wind
+  0 times, as they should, with a wrong Z2: beside a gap of a few meV repeat a Z2 with more
+  `loop_points`.
+- BERRY: `chern_wilson` is the cells' number, beside the Kubo integral and the mesh that
+  would resolve its curvature peak.
 
 ### The Landau-Zener Hall response (QUEER only)
 
@@ -1028,8 +1048,10 @@ python -m queer generator run --step QUEER_WANNIER_PHOTOCURRENT --params queer_p
 - For a layer the currents flow in its plane and the values are sheet values (nm times the
   unit above). Its normal must lie along a Cartesian axis. Along the normal the position is
   the Wannier centre alone, so the components with light along it are marked `approximate`.
-- The step adds no electric field. A layer in a field is the Wannier model of a DFT run in that
-  field, which holds the screened potential; each field takes its own run. `dft_field_eV_A` tells
+- By default the step adds no electric field. A layer in a field is the Wannier model of a DFT run in
+  that field, which holds the screened potential; each field takes its own run. The alternative adds
+  the field to the model of a run without one (below); `field_source` says `dft_run` or `added`.
+  `dft_field_eV_A` tells
   the step the field of the model's run (its `EFIELD`, along the layer's normal). It is reported
   and it excludes the operations that turn the layer over, which a weak field breaks by less than
   the tolerance of the symmetry search. It changes no level.
@@ -1064,15 +1086,52 @@ For a layer the step also shows where the currents come from:
 
 - The direct gap over the zone, whenever the filling is known: `Out/photocurrent_gap.npz`.
 - The bands along the path, with a close view of the gap: `Out/photocurrent_bands.json`.
-- `topology`: the smallest direct and indirect gap and the Chern number of the filled bands. Where
-  that is not zero, `Out/photocurrent_berry.npz` maps their Berry curvature. To follow a transition
-  with the field, run the step once per field's model.
+- `topology`: the smallest direct and indirect gap and the Chern number of the filled bands, summed
+  over cells that shrink where the flux gathers (`chern_cells`), so a small gap is safe. Where
+  that number is not zero, `Out/photocurrent_berry.npz` maps their Berry curvature. To follow a transition
+  with the field, run the step once per field's model, or sweep an added field.
 - `photocurrent_spin_energy_eV` (from E_F) gives the spin of the states on that energy's contour:
   `Out/photocurrent_spin.npz`. It takes each Wannier function to be purely up or down along z, as
   the projection it started from. The run does not enforce that, so the spin is `approximate`.
 - The reversed magnetic order needs no run of its own: its `shift` and `injection` are the same and
   its magnetic pair changes sign, each map at -k. Its spin is the opposite one at -k, which
   `Out/photocurrent_spin.png` draws beside the calculated order.
+
+An electric field can also be **added to the finished model** of a layer whose DFT run had none. One
+model then serves every field, in minutes instead of a DFT chain each:
+
+- `photocurrent_film_field_mV_A` adds the potential energy |e| E z of a uniform field at the Wannier
+  centres, z from the middle of the layer. A positive field points along the positive normal: an
+  electron at the top rises. (VASP's `EFIELD` has the opposite sign.) All results of the step are then
+  those in the field.
+- It is the field **inside** the layer. A layer screens an applied field, often by more than ten
+  times, so do not enter a run's `EFIELD`: read what is left from the shift of its core levels.
+- The potential inside is a straight line. How the atoms screen the field from layer to layer, and any
+  change of the bonds or moments with it, needs the DFT run. Compare one field with such a run before
+  trusting a sweep, most of all where the drop across the layer nears its gap.
+- A model whose run had a field (`dft_field_eV_A` not zero) is refused: it would get two.
+- The layer keeps its electrons: if the field closes the gap, the level moves to the one that holds
+  them.
+- `photocurrent_field_range_mV_A` with `photocurrent_field_step_mV_A` (1) sweeps the field, up to 101
+  fields. Each gives the four spectra, the smallest direct and indirect gap and the Chern number of
+  the filled bands. All run on the mesh before the spectra's last one, the ends first and then the
+  midpoints: a sweep that meets `time_budget_s` still spans the range and is marked
+  `photocurrent_sweep_incomplete`. Each field's `change_last_halving` is what the last halving of the
+  spacing did to its in-plane spectra. The step's own next halving changed `error_per_change` times as
+  much, so that share of the change estimates the error left. Fields where it passes 10 % of a
+  tensor's largest value, as next to a gap closing, then run on the spectra's last mesh too;
+  `photocurrent_sweep_unconverged` names those that are still above it.
+- `transitions` lists the fields between which the Chern number changes and `closing_mV_A`, where the
+  gap closes between them. Beyond the first, `Out/photocurrent_field_berry.npz` maps the Berry
+  curvature. `Out/photocurrent_field.json` holds each tensor's leading component against field and
+  photon energy, `Out/photocurrent_field.npz` every in-plane one, and
+  `Out/photocurrent_field_bands.json` the bands of every field from K through Gamma to -K: in a field
+  the levels at k and -k differ.
+- `photocurrent_field_level_meV` holds the Fermi level in the sweep, that far above the valence top
+  the layer has in the step's own field, so a field that moves bands across it dopes the layer;
+  `occupation` `fermi` holds it at `fermi_energy`. The gaps and the Chern number stay those of the
+  layer's own electrons. Where no gap says which bands are filled in the step's own field, it needs
+  `occupied_bands` (else `photocurrent_level_unused`).
 
 The `photocurrent` block holds each tensor's largest value, the peak of every component, the
 change of the last halving and the verdict; `integration` lists every mesh. The spectra are in

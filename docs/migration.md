@@ -1,5 +1,32 @@
 # Migration notes
 
+## QUEER 1.12.0: a field added to a layer's finished model, as an alternative
+
+- `QUEER_WANNIER_PHOTOCURRENT` takes the four parameters of 1.10.0 again:
+  `photocurrent_film_field_mV_A`, `photocurrent_field_range_mV_A`, `photocurrent_field_step_mV_A` and
+  `photocurrent_field_level_meV`. They add a field to the model of a DFT run without one. The default
+  stays a model whose own run had the field, and a model that has one is refused a second.
+- The `photocurrent` block gains `film_field_mV_A` and `field_source` (`added`, `dft_run` or null), and
+  with a sweep `field_sweep`. The approximation text says when a field was added.
+- Against 1.10.0: `Out/photocurrent_bands.json` keeps the form of 1.11.0, and the bands of every field
+  are in `Out/photocurrent_field_bands.json`, from K through Gamma to -K. The curvature beyond a
+  transition is in `Out/photocurrent_field_berry.npz`. `transitions` gains `closing_mV_A`. Fields that
+  have not settled on the sweep's mesh run on the finer one too, and each lists its `mesh`. With
+  `occupation` `fermi` the step's gaps are those in the added field.
+- The Chern number of a layer comes from the new `queer.observables.topology.chern_cells`. In 1.10.0
+  and 1.11.0 it came from Wilson loops with a fixed number of points, and next to a gap closing (a gap
+  of a few meV) it could be wrong and still be reported as converged. `integral_over_2pi` of the
+  curvature map tells: it was right.
+- `QUEER_TOPOLOGY` and `QUEER_BERRY` had the same fault in every release so far, and take their Chern
+  number from `chern_cells` too. Check an earlier result where the smallest direct gap
+  (`isolation_meV`) is a few meV. `planes[].chern` and `converged` are now the cells'; `chern_raw` and
+  the new `wilson_loops` hold what the loops give, and `chern_cells` how far the cells went. A plane
+  whose loops never settled now has a Chern number, and its Z2 is ambiguous. `berry.chern_wilson` and
+  `chern_wilson_raw` are the cells'. New warning `wilson_flow_unresolved`: the Wannier-centre flow
+  misses curvature beside a small gap. The parity comparator documents the difference to a run that
+  has loops alone, and compares BERRY's `chern_wilson`, which it did not.
+- Otherwise the results of a step without these parameters are unchanged.
+
 ## QUEER 1.11.0: a layer's electric field comes with its model
 
 - `QUEER_WANNIER_PHOTOCURRENT` no longer adds an electric field to a model. The parameters

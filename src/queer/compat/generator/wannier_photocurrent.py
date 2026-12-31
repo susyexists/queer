@@ -20,9 +20,11 @@ sigma_NSC, eta_MIC, i sigma_MSC and i eta_NIC.
 - **Films.** Current flows in the plane, and values are sheet values. Along the normal the position
   is the Wannier centre alone: Wannier90's finite difference over the whole cell height gives no
   off-diagonal element there. Components with light along the normal are marked ``approximate``.
-- **Fields.** The step adds none: a film in a field is the model of a DFT run in that field, which
-  holds the screened potential. ``dft_field_eV_A`` names the run's field. It is reported, and it
-  rules out the operations that turn the film over.
+- **Fields.** By default the step adds none: a film in a field is the model of a DFT run in that
+  field, which holds the screened potential. ``dft_field_eV_A`` names the run's field. It is
+  reported, and it rules out the operations that turn the film over. The alternative adds a field to
+  the model of a run without one, and can sweep it: :mod:`.wannier_field`. ``field_source`` says
+  which of the two a result has.
 - **Filling.** ``occupation`` ``auto`` fills the bands below a gap and uses E_F in a metal.
   ``fermi`` holds the level at ``fermi_energy``.
 - **Lines.** Lorentzians of half width ``photocurrent_broadening_meV``, with the antiresonant ones.
@@ -204,7 +206,20 @@ def filling(context: WannierStepContext, model: WannierModel) -> tuple[dict[str,
     """The occupation arguments of :func:`photocurrent`, whose chemical potential is absolute, and their report."""
     requested = str(context.params.driver_value("occupation", "auto")).lower()
     info = context.resolve_occupation()
-    occupied, user = info.get("n_occ"), info.get("n_occ_source") == "user"
+    user = info.get("n_occ_source") == "user"
+    return chosen_filling(requested, info, user, model.fermi_energy)
+
+
+def chosen_filling(
+    requested: str,
+    info: dict[str, Any],
+    user: bool,
+    fermi: float,
+    level: float = 0.0,
+    electrons: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Filled bands where ``requested`` and the gaps in ``info`` allow, else the level ``level`` above ``fermi``."""
+    occupied = info.get("n_occ")
     if requested == "bands" and not occupied:
         raise RunnerError(ERR_BAD_PARAMS, "occupation='bands' needs a gapped model or occupied_bands")
     report: dict[str, Any] = {"requested": requested, "info": info}
@@ -212,8 +227,10 @@ def filling(context: WannierStepContext, model: WannierModel) -> tuple[dict[str,
         assert occupied is not None
         report.update(mode="bands", occupied_bands=int(occupied))
         return {"occupied_bands": int(occupied)}, report
-    report.update(mode="fermi", level_eV=0.0)
-    return {"chemical_potential": model.fermi_energy}, report
+    report.update(mode="fermi", level_eV=level)
+    if electrons is not None:
+        report["electrons"] = electrons
+    return {"chemical_potential": fermi + level}, report
 
 
 def symmetry_block(
@@ -221,8 +238,8 @@ def symmetry_block(
 ) -> tuple[dict[str, Any], list[tuple[np.ndarray, bool]] | None]:
     """The magnetic operations of ``model``'s levels at the run's own k-points, or why they are unknown.
 
-    ``field`` is that of the model's DFT run along a layer's normal: a weak one moves the levels less
-    than the tolerance, and still no operation that turns the layer over is a symmetry.
+    ``field`` is the one along a layer's normal, of the model's DFT run or added: a weak one moves the
+    levels less than the tolerance, and still no operation that turns the layer over is a symmetry.
     """
 
     def unknown(reason: str) -> tuple[dict[str, Any], None]:
@@ -533,6 +550,18 @@ def usable_reduction(context: WannierStepContext, group, symmetry: dict[str, Any
 
 def run_wannier_photocurrent(context: WannierStepContext) -> None:
     """Integrate the four photocurrents on finer and finer meshes until they settle."""
+    # The added field builds on this module.
+    from .wannier_field import (
+        FIELD_NOTE,
+        FieldRun,
+        added_fields,
+        error_per_change,
+        field_figures,
+        filling_in_field,
+        in_field,
+        refuse_second_field,
+    )
+
     params, record = context.params, context.record
     started = time.time()
     budget = float(params.driver_value("time_budget_s", 0) or 0)
@@ -543,7 +572,9 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
     if not resolved.any():
         raise RunnerError(ERR_BAD_PARAMS, "every photon energy lies below photocurrent_broadening_meV")
     normal = film_normal(context)
-    field = params.get("dft_field_eV_A")
+    dft_field = params.get("dft_field_eV_A")
+    added, sweep = added_fields(params)
+    refuse_second_field(params, normal, added, sweep)
     map_energies = params.get("photocurrent_map_energies_eV")
     if normal is None and map_energies:
         raise RunnerError(
@@ -556,13 +587,17 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             "collinear crystal keeps time reversal, so its magnetic shift and injection currents vanish, and "
             "the values are those of one spin channel",
         )
-    model, position = step_model(context, normal)
+    without_field, position = step_model(context, normal)
+    model = without_field if normal is None else in_field(without_field, normal, added)
     if position["mode"] == "full":
         note = FULL_NOTE + ("" if normal is None else FILM_NOTE)
         context.results["model"]["approximation"] = note
         record.results["approximation"] = note
-    symmetry, group = symmetry_block(context, model, field)
-    occupation, filled = filling(context, model)
+    if added or sweep:
+        for block in (context.results["model"], record.results):
+            block["approximation"] = str(block.get("approximation") or "independent electrons") + FIELD_NOTE
+    symmetry, group = symmetry_block(context, model, added or dft_field)
+    occupation, filled = filling_in_field(context, model) if added else filling(context, model)
     info = filled["info"]
     limit = window_limit(context, info)
     if limit is not None and omega[-1] > limit + 1e-9:
@@ -701,7 +736,9 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
         "reason": reason,
         "dimension": len(context.periodic),
         "film_normal": None if normal is None else CARTESIAN[normal],
-        "dft_field_eV_A": field,
+        "dft_field_eV_A": dft_field,
+        "film_field_mV_A": 1e3 * added,
+        "field_source": "added" if added else "dft_run" if dft_field else None,
         "photon_range_eV": [float(omega[0]), float(omega[-1])],
         "photon_step_eV": float(omega[1] - omega[0]) if len(omega) > 1 else None,
         "broadening_meV": 1e3 * eta,
@@ -745,6 +782,21 @@ def run_wannier_photocurrent(context: WannierStepContext) -> None:
             info=info,
         )
         film_figures(run)
+        if added or sweep:
+            in_fields = FieldRun(
+                own=run,
+                field=added,
+                zero=without_field,
+                omega=omega,
+                eta=eta,
+                group=group,
+                reduce=reduction is not None,
+                allowed=symmetry.get("allowed"),
+                meshes=[tuple(level["mesh"]) for level in levels],
+                error_share=error_per_change(levels, reports),
+                deadline=started + budget if budget else None,
+            )
+            field_figures(in_fields, sweep)
 
 
 def _forbidden(spectra: _Spectra, resolved: np.ndarray, group) -> dict[str, float]:
