@@ -338,6 +338,10 @@ with its ambiguity flag, the Kramers pairing check at the TRIMs and the strong a
 weak indices of a 3D model. A plane is resolved when every Berry-phase step is
 below π/2 and C lies within 0.05 of an integer, and Z2 is unambiguous; otherwise
 n_t doubles, at most `max_refinements` times, reusing the loops already computed.
+The points along a loop stay where they are, so next to a gap closing a spot of
+curvature narrower than their step can pass between them with the wrong sign, in a
+plane that counts as resolved. `queer.observables.topology.chern_cells` sums the
+Berry phases around cells and quarters each that holds more than 0.02 of a quantum.
 `topology_planes` and `trim_points` give the Generator's plane list (the layer
 plane in 2D; k_c = 0, ½ for c = 3, 1, 2 in 3D) and its TRIMs.
 
@@ -1066,8 +1070,9 @@ For a layer the step also shows where the currents come from:
 
 - The direct gap over the zone, whenever the filling is known: `Out/photocurrent_gap.npz`.
 - The bands along the path, with a close view of the gap: `Out/photocurrent_bands.json`.
-- `topology`: the smallest direct and indirect gap and the Chern number of the filled bands. Where
-  that is not zero, `Out/photocurrent_berry.npz` maps their Berry curvature. To follow a transition
+- `topology`: the smallest direct and indirect gap and the Chern number of the filled bands, summed
+  over cells that shrink where the flux gathers (`chern_cells`), so a small gap is safe. Where
+  that number is not zero, `Out/photocurrent_berry.npz` maps their Berry curvature. To follow a transition
   with the field, run the step once per field's model, or sweep an added field.
 - `photocurrent_spin_energy_eV` (from E_F) gives the spin of the states on that energy's contour:
   `Out/photocurrent_spin.npz`. It takes each Wannier function to be purely up or down along z, as

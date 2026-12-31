@@ -24,7 +24,7 @@ from ...io.wannier import site_positions
 from ...models.transforms import time_reversal_matrix
 from ...models.wannier import WannierModel
 from ...observables.geometry import berry_plane
-from ...observables.topology import wilson_plane
+from ...observables.topology import chern_cells
 from ...physics.topology import plane_axes
 from . import wannier_photocurrent as step
 from .estimators import k_distance, uniform_mesh
@@ -53,8 +53,8 @@ ARROWS_PER_REACH, SPIN_COLOURS = 40, ("#1f3fa8", "#b0b0b0", "#b3141a")
 BERRY_CELL_FLUX, BERRY_HALVINGS = 1e-3, 7
 # Bands kept on each side of the filling along the path.
 PATH_BANDS = 12
-# Wilson loops of the Chern number: points of a loop, loops, and rounds of new loops where the phase is steep.
-LOOP_POINTS, LOOPS, LOOP_ROUNDS = 81, 61, 8
+# Cells of the Chern number along each axis at the start: a multiple of 3 puts K on a corner.
+CHERN_CELLS = 60
 # Below this direct gap (eV) the occupied bands have no Chern number.
 CLOSED_GAP_EV = 1e-6
 # Matrices of n_orb^2 a k-point holds: eigenvectors, and the velocities of the curvature.
@@ -289,21 +289,11 @@ def zoom(axis, distance: np.ndarray, edges: np.ndarray) -> None:
 
 
 def chern_number(run: FilmRun, occupied: int) -> dict[str, Any]:
-    """The Chern number of the ``occupied`` lowest bands from Wilson loops, denser where the phase is steep."""
+    """The Chern number of the ``occupied`` lowest bands, from cells that shrink where the flux gathers."""
+    options = run.context.parallel("Chern number", 3, 4 * CHERN_CELLS**2, chunk=4)
     fixed = run.context.folded_axes[0]
-    options = run.context.parallel("Chern number", 3, LOOPS * LOOP_POINTS, chunk=LOOP_POINTS)
-    flow = wilson_plane(
-        run.model,
-        fixed,
-        0.0,
-        occupied_bands=occupied,
-        loop_points=LOOP_POINTS,
-        transverse_points=LOOPS,
-        max_refinements=LOOP_ROUNDS,
-        execution=options,
-        refinement="adaptive",
-    )
-    return {"chern": int(round(float(flow["chern_raw"]))), "chern_converged": bool(flow["converged"])}
+    found = chern_cells(run.model, fixed, occupied_bands=occupied, cells=CHERN_CELLS, execution=options)
+    return {"chern": int(found["chern"]), "chern_converged": bool(found["converged"])}
 
 
 def gaps(run: FilmRun) -> dict[str, Any]:

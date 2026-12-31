@@ -398,6 +398,18 @@ source_references = ["docs/generator_services.md#numerical-ports-of-the-pythtb-e
 independent_tests = ["tests/numerical/test_topology.py::test_qwz_phase_diagram_from_wilson_loop_winding", "tests/numerical/test_topology.py::test_tau_half_chain_has_unitary_links_where_the_misapplied_closing_phase_is_singular", "tests/numerical/test_topology.py::test_rice_mele_wcc_equals_an_independent_cell_periodic_loop"]
 
 [[equations]]
+id = "topology.cell_flux_chern"
+expression = "F(cell) = -Im ln det prod_(4 corners) U(k_i, k_(i+1)); C = (1/(2*pi))*(sum_cells F - sum_edges F(edge, midpoint)), a cell with |F| > 0.02*2*pi quartered and its four edges counted"
+input_units = "k: fractional reciprocal coordinates; F: radian"
+output_units = "C: dimensionless"
+assumptions = ["The occupied manifold is gapped on the plane"]
+conventions = ["Corners run from axis a = (c+1) mod 3 to b = (c+2) mod 3, so C is the Chern-vector component C_c of the Wilson-loop winding", "The edge terms are the phases around an edge's two ends and its midpoint: they cancel between quartered neighbours and make the sum an integer beside a whole one", "Converged when no cell is above the limit"]
+canonical = "queer.observables.topology:chern_cells"
+specialized_backends = []
+source_references = ["docs/generator_services.md#numerical-ports-of-the-pythtb-engine", "https://doi.org/10.1143/JPSJ.74.1674"]
+independent_tests = ["tests/numerical/test_topology.py::test_the_cells_give_the_qwz_phase_diagram", "tests/numerical/test_topology.py::test_the_cells_follow_a_closing_gap_between_the_points_of_a_loop"]
+
+[[equations]]
 id = "topology.z2_largest_gap"
 expression = "z_j = midpoint of the largest gap between the WCCs at t_j; Z2 = (sum_j #{x in WCC(t_(j+1)): min(z_j, z_(j+1)) <= x < max(z_j, z_(j+1))}) mod 2 over t in [0, 1/2]"
 input_units = "WCCs and midpoints: fractions of the loop lattice vector"

@@ -13,7 +13,11 @@
   transition is in `Out/photocurrent_field_berry.npz`. `transitions` gains `closing_mV_A`. Fields that
   have not settled on the sweep's mesh run on the finer one too, and each lists its `mesh`. With
   `occupation` `fermi` the step's gaps are those in the added field.
-- The results of a step without these parameters are unchanged.
+- The Chern number of a layer comes from the new `queer.observables.topology.chern_cells`. In 1.10.0
+  and 1.11.0 it came from Wilson loops with a fixed number of points, and next to a gap closing (a gap
+  of a few meV) it could be wrong and still be reported as converged. `integral_over_2pi` of the
+  curvature map tells: it was right.
+- Otherwise the results of a step without these parameters are unchanged.
 
 ## QUEER 1.11.0: a layer's electric field comes with its model
 

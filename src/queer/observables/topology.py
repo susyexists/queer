@@ -7,6 +7,9 @@ occupied overlaps through the model's basis overlap, which for Wannier centres
 without position matrices is the exact diagonal embedding, and the loop closes
 on the first point's eigenvectors at the lifted point k + G without any extra
 closing phase. These links equal PythTB's cell-periodic (convention I) links.
+
+Next to a gap closing the curvature sits in spots narrower than the points along
+any loop: :func:`chern_cells` follows it there.
 """
 
 from __future__ import annotations
@@ -20,9 +23,12 @@ from .result import ObservableResult
 # A plane's winding counts as resolved when every transverse Berry-phase step is
 # below pi/2 and the summed winding lies this close to an integer.
 CHERN_INTEGER_TOL = 0.05
+# A cell that holds more of a flux quantum than this is quartered.
+CELL_FLUX = 0.02
 
 __all__ = [
     "CHERN_INTEGER_TOL",
+    "chern_cells",
     "plane_axes",
     "plane_kpoints",
     "plane_loops",
@@ -101,6 +107,82 @@ def _integer(value, name, minimum):
     if isinstance(value, bool) or int(value) != value or value < minimum:
         raise ValueError(f"{name} must be an integer of at least {minimum}")
     return int(value)
+
+
+def chern_cells(
+    model,
+    fixed_axis: int,
+    value: float = 0.0,
+    *,
+    occupied_bands: int,
+    cells: int = 60,
+    max_halvings: int = 20,
+    execution=None,
+) -> ObservableResult:
+    """Chern number of the plane k_fixed = value from the Berry flux of cells, small where it gathers.
+
+    The flux of a cell is the Berry phase around its four corners. The plane starts in ``cells x
+    cells`` cells and each that holds more than ``CELL_FLUX`` of a quantum is quartered. Around a gap
+    closing the occupied states turn by a whole angle, so a cell that holds one shows it at any size;
+    the quarters settle the sign, which hangs on the gap at the closing itself. A Wilson loop cannot:
+    its points keep their distance, and where that exceeds the spot's width the loops on either side
+    can agree on the wrong sign.
+
+    Where a quartered cell meets a whole one, the phase of the corner between them is taken off, so
+    ``chern_raw`` is an integer but for rounding. ``converged`` says that no cell is above the limit.
+    """
+    a, b = plane_axes(fixed_axis)
+    count = _integer(occupied_bands, "occupied_bands", 1)
+    start = _integer(cells, "cells", 3)
+    halvings = _integer(max_halvings, "max_halvings", 0)
+    corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+
+    def flux(points):
+        """Berry phase over 2 pi around each closed polygon (polygon, corner, 2) of the plane."""
+        loops = np.full((*points.shape[:2], 3), float(value))
+        loops[:, :, [a, b]] = points
+        phases = wilson_loop(model, loops, occupied_bands=count, execution=execution)["berry_phase"]
+        return np.asarray(phases) / (2.0 * np.pi)
+
+    lower = np.stack(np.meshgrid(*2 * (np.arange(start) / start,), indexing="ij"), axis=-1).reshape(-1, 2)
+    side, total, computed = 1.0 / start, 0.0, 0
+    for halving in range(halvings + 1):
+        around = lower[:, None] + side * corners
+        held = flux(around)
+        computed += len(around)
+        large = np.abs(held) > CELL_FLUX
+        if not large.any() or halving == halvings:
+            break
+        total += float(held[~large].sum())
+        parents = around[large]
+        following = np.roll(parents, -1, axis=1)
+        edges = np.stack((parents, 0.5 * (parents + following), following), axis=2)
+        total -= float(flux(edges.reshape(-1, 3, 2)).sum())
+        side /= 2.0
+        lower = (lower[large][:, None] + side * corners).reshape(-1, 2)
+    total += float(held.sum())
+    chern = int(round(total))
+    arrays = {
+        "chern": np.asarray(chern),
+        "chern_raw": np.asarray(total),
+        "largest_cell_flux": np.asarray(float(np.abs(held).max())),
+        "converged": np.asarray(bool(not large.any() and abs(total - chern) < CHERN_INTEGER_TOL)),
+    }
+    return ObservableResult(
+        arrays,
+        dict.fromkeys(arrays, ()),
+        dict.fromkeys(arrays, "1"),
+        {
+            "observable": "chern_cells",
+            "fixed_axis": int(fixed_axis),
+            "value": float(value),
+            "cells": start,
+            "computed_cells": computed,
+            "smallest_cell": side,
+            "occupied_bands": count,
+            "chern_convention": "C = (1/2pi) sum of the cells' phases, positive from axis a to axis b",
+        },
+    )
 
 
 def wilson_plane(
