@@ -1,8 +1,8 @@
 # Migration notes
 
-## After QUEER 1.12.0: Z2 beside a small gap
+## QUEER 1.12.1: Z2 beside a small gap
 
-- The Z2 of `QUEER_TOPOLOGY` came from Wilson loops in every release so far. Beside a gap of a few meV
+- The Z2 of `QUEER_TOPOLOGY` came from Wilson loops in every earlier release. Beside a gap of a few meV
   it could be wrong with `z2_ambiguous` false, on a plane whose Chern number was rightly 0: check an
   earlier Z2 there. It now comes from `queer.observables.topology.chern_cells` with `z2=True`.
 - `planes[].z2` and `z2_ambiguous` are the cells'. `wilson_loops` gains `z2` beside its `z2_ambiguous`:
