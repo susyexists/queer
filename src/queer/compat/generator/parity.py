@@ -54,9 +54,9 @@ Kramers splittings to 2 τ_E; the DOS, the PDOS and DOS(E_F) to 1e-9 of their
 largest value (eigenvalues crossing a histogram bin edge are allowed only when
 δ_W > 0); Fermi-surface contours to a symmetric Hausdorff distance of
 max(1e-9 |b|, 1e-6) in their stored coordinates; Chern numbers, Z2 indices,
-convergence flags and transverse samplings exactly (a Chern number counted by cells
-may differ from one of loops alone where the cells had to shrink to below half the
-spacing of a loop's points, as documented), Wannier charge centres to 1e-9
+convergence flags and transverse samplings exactly (a Chern number or Z2 counted by
+cells may differ from one of loops alone where the cells had to shrink to below half
+the spacing of a loop's points, as documented), Wannier charge centres to 1e-9
 after an optimal circular matching per loop; bands-mode Berry maps to 1e-8 of
 their own largest magnitude, the Kubo Chern number to 1e-8 and the quantum weight
 to 1e-6 relative. In fermi mode the points where the maps disagree form the
@@ -102,6 +102,7 @@ from typing import Any
 import numpy as np
 
 from ...physics.slab import edge_cells_used
+from ...physics.topology import z2_indices
 from . import occupation as filling
 from .berry import plane_file_stem
 from .estimators import (
@@ -1458,26 +1459,22 @@ class _Comparison:
         for plane_a in topology_a.get("planes") or []:
             key = _plane_key(plane_a)
             name = f"topology.plane[k{key[0] + 1}={key[1]:g}]"
-            self.compare_plane(name, plane_a, planes_b[key], occupied)
-            corrected |= self.compare_counted(
-                f"{name}.chern",
-                plane_a,
-                planes_b[key],
-                ("chern", "converged", "z2_ambiguous"),
-                plane_a.get("loop_points"),
-            )
+            pair, points = (plane_a, planes_b[key]), plane_a.get("loop_points")
+            self.compare_plane(name, *pair, occupied)
+            by_cells = any("z2" in (plane.get("chern_cells") or {}) for plane in pair)
+            # Where no run counts Z2 by cells, its flag still follows from the Chern number.
+            keys = ("chern", "converged") if by_cells else ("chern", "converged", "z2_ambiguous")
+            corrected |= self.compare_counted(f"{name}.chern", *pair, keys, points)
+            if by_cells:
+                corrected |= self.compare_counted_z2(f"{name}.z2", *pair, points)
         indices_a, indices_b = topology_a.get("z2_indices"), topology_b.get("z2_indices")
         if indices_a is None and indices_b is None:
             self.quantity("topology.z2_indices", NOT_APPLICABLE, detail="Z2 not computed")
         else:
             kind = AGREE if indices_a == indices_b else UNEXPLAINED
-            if kind == UNEXPLAINED and corrected and indices_a and indices_b:
-                # A plane whose loops miss curvature has no Z2 in the run that counts by cells.
-                pairs = [
-                    (indices_a.get(key), indices_b.get(key))
-                    for key in {*indices_a, *indices_b} - {"consistent"}
-                ]
-                kind = DOCUMENTED if all(a == b or None in (a, b) for a, b in pairs) else UNEXPLAINED
+            if kind == UNEXPLAINED and corrected and all(map(_indices_follow, (topology_a, topology_b))):
+                # The planes explain it.
+                kind = DOCUMENTED
             self.quantity("topology.z2_indices", kind, detail=f"{indices_a} vs {indices_b}")
 
     def compare_counted(
@@ -1502,18 +1499,42 @@ class _Comparison:
         cells = [block.get("chern_cells") for block in (block_a, block_b)]
         if sum(isinstance(record, Mapping) for record in cells) == 1:
             counted, loops = (block_a, block_b) if isinstance(cells[0], Mapping) else (block_b, block_a)
-            smallest, largest = (counted["chern_cells"].get(f"{end}_cell") for end in ("smallest", "largest"))
-            points = loop_points
-            numbers = all(
-                isinstance(value, (int, float)) and value > 0 for value in (smallest, largest, points)
-            )
-            finer = numbers and 2.0 * smallest < min(1.0 / points, 1.5 * largest)
+            finer = _finer_than_loops(counted["chern_cells"], loop_points)
             if counted.get(keys[1]) is True and (finer or loops.get(keys[1]) is False):
-                reason = (
-                    f"cells of 1/{1.0 / smallest:.0f} count what passes between the {points} points of a loop"
-                    if finer
-                    else "the loops alone reached no number"
-                )
+                reason = finer or "the loops alone reached no number"
+                self.quantity(name, DOCUMENTED, detail=f"{detail}: {reason}")
+                return True
+        self.quantity(name, UNEXPLAINED, detail=detail)
+        return False
+
+    def compare_counted_z2(
+        self, name: str, plane_a: Mapping[str, Any], plane_b: Mapping[str, Any], loop_points: Any
+    ) -> bool:
+        """The reported Z2 and its flag where a run counts them by cells: as :meth:`compare_counted`.
+
+        Cells that tell no Z2 leave the loops' one, flagged: a flag the loops alone do not raise is
+        documented then.
+        """
+        keys = ("z2", "z2_ambiguous")
+        unequal = [key for key in keys if plane_a.get(key) != plane_b.get(key)]
+        detail = ", ".join(f"{key} {plane_a.get(key)} vs {plane_b.get(key)}" for key in unequal)
+        if not unequal:
+            self.quantity(name, AGREE, detail=f"z2 {plane_a.get('z2')}")
+            return False
+        records = [plane.get("chern_cells") or {} for plane in (plane_a, plane_b)]
+        if sum("z2" in record for record in records) == 1:
+            counted, loops = (plane_a, plane_b) if "z2" in records[0] else (plane_b, plane_a)
+            record = counted["chern_cells"]
+            if record["z2"] is None:
+                told = "z2" not in unequal and counted.get("z2_ambiguous") is True
+                reason = "the cells tell no Z2" if told else ""
+            else:
+                told = counted.get("z2") == record["z2"] and counted.get("z2_ambiguous") is False
+                between = loops.get("transverse_points")
+                reason = _finer_than_loops(record, loop_points, between) if told else ""
+                if told and not reason and loops.get("z2_ambiguous") is True:
+                    reason = "the loops alone left it open"
+            if reason:
                 self.quantity(name, DOCUMENTED, detail=f"{detail}: {reason}")
                 return True
         self.quantity(name, UNEXPLAINED, detail=detail)
@@ -1522,9 +1543,10 @@ class _Comparison:
     def compare_plane(
         self, name: str, plane_a: Mapping[str, Any], plane_b: Mapping[str, Any], occupied: int
     ) -> None:
+        plane_a, plane_b = _loop_verdict(plane_a), _loop_verdict(plane_b)
         keys = ["loop_axis", "transverse_axis", "loop_points", "chern", "converged", "file"]
         keys += [key for key in ("z2", "z2_ambiguous", "z2_crossings") if key in plane_a or key in plane_b]
-        self.exact(f"{name}.invariants", _loop_verdict(plane_a), _loop_verdict(plane_b), keys)
+        self.exact(f"{name}.invariants", plane_a, plane_b, keys)
         points = int(plane_a.get("transverse_points") or 1)
         phase_tol = 2.0 * math.pi * occupied * WCC_TOL
         self.bounded(
@@ -2421,9 +2443,37 @@ class _Comparison:
 
 
 def _loop_verdict(plane: Mapping[str, Any]) -> dict[str, Any]:
-    """A plane's record with the Chern number, convergence and Z2 flag its Wilson loops alone give."""
+    """A plane's record with the Chern number, convergence, Z2 and Z2 flag of its Wilson loops alone."""
     loops = plane.get("wilson_loops")
     return {**plane, **loops} if isinstance(loops, Mapping) else dict(plane)
+
+
+def _finer_than_loops(record: Mapping[str, Any], loop_points: Any, loops: Any = None) -> str:
+    """What cells that shrank to below half the spacing of a loop's points see, else empty.
+
+    With the number of ``loops`` also what cells that shrank to below their distance see: a Z2 needs
+    each centre followed from loop to loop, a Chern number only their sum.
+    """
+    values: tuple[Any, Any, Any] = (record.get("smallest_cell"), record.get("largest_cell"), loop_points)
+    if not all(isinstance(value, (int, float)) and value > 0 for value in values):
+        return ""
+    smallest, largest, points = values
+    if 4.0 * smallest >= 3.0 * largest:
+        return ""
+    if 2.0 * smallest * points < 1.0:
+        return f"cells of 1/{1.0 / smallest:.0f} count what passes between the {points} points of a loop"
+    if isinstance(loops, int) and smallest * loops < 1.0:
+        return f"cells of 1/{1.0 / smallest:.0f} count what passes between two of the {loops} loops"
+    return ""
+
+
+def _indices_follow(topology: Mapping[str, Any]) -> bool:
+    """Whether a run's Z2 indices are those of its own planes."""
+    planes, indices = topology.get("planes") or [], topology.get("z2_indices") or {}
+    if set(indices) == {"nu"}:
+        return bool(planes) and indices["nu"] == planes[0].get("z2")
+    own = {_plane_key(p): None if p.get("z2_ambiguous") else p.get("z2") for p in planes if "z2" in p}
+    return bool(own) and indices == z2_indices(own)
 
 
 def _plane_key(plane: Mapping[str, Any]) -> tuple[int, float]:

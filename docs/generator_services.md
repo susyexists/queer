@@ -345,6 +345,15 @@ Berry phases around cells and quarters each that holds more than 0.02 of a quant
 or along whose edges a filled state keeps less than 0.9 of itself. The second rule is
 for a quadratic touching: its whole quantum in one cell is a phase of 2π, which looks
 like none. The Chern numbers of TOPOLOGY and BERRY come from it.
+With `z2=True` it also counts the Z2 of an even number of bands on a time-reversal-invariant
+plane: Z2 = P(0) - P(½) - F mod 2, with F the flux, in quanta, of the cells with k_b < ½ and
+P(t) the sum of the Wannier centres of the loop k_b = t. That sum is defined modulo 1 only,
+but on the two lines k_b = 0 and ½ time reversal pairs the centres, and twice the centre of a
+pair is defined modulo 2 (`queer.physics.topology.kramers_phase_sum`). The result is an
+integer but for rounding. The two loops take points, in time-reversed pairs, until every
+filled state keeps 0.99 of itself from one to the next. `z2_converged` asks for settled cells
+and lines, a Chern number of 0, and pairs: `kramers_split`, the part of the circle between
+the centres of a pair, summed over the pairs, is 0 with time reversal and must stay below 0.1.
 `topology_planes` and `trim_points` give the Generator's plane list (the layer
 plane in 2D; k_c = 0, ½ for c = 3, 1, 2 in 3D) and its TRIMs.
 
@@ -631,6 +640,7 @@ A difference removed by one of these rules is classed `agree_after_convention`.
 | DOS, PDOS, DOS(E_F) | 1e-9 of the row's largest value. When δ_W > 0, eigenvalues may cross bin edges: a difference that conserves the states and stays within an L1 budget of 2 (N_bands N_k 2τ_E/ΔE + 1)/N_k is documented |
 | Fermi-surface contours | the same crossing bands; symmetric Hausdorff distance ≤ max(1e-9 \|b\|, 1e-6) in the stored coordinates (1/Å without 2π) |
 | Chern, Z2, convergence, crossings of the Wilson loops | equal, per plane matched by (fixed axis, value); a run that counts by cells records what its loops alone give in `wilson_loops` |
+| Reported Z2 and its ambiguity | equal. Where one run counts Z2 by cells and the other by loops alone, a difference is documented if the cells settled and either had to shrink as in the next row, or to below the distance between two loops, or the loops left Z2 ambiguous; where the cells tell none, only the ambiguity may differ. Z2 indices may then differ if each run's follow from its own planes |
 | Reported Chern number and its convergence (TOPOLOGY `chern`, BERRY `chern_wilson`) | equal. Where one run counts by cells and the other by loops alone, a difference is documented if the cells converged and either had to shrink to below half the spacing of a loop's points or the loops reached no number |
 | Wannier charge centres | optimal circular matching ≤ 1e-9 per loop; Berry phases modulo 2π |
 | BERRY, bands mode | each map ≤ 1e-8 max\|X\| of its own quantity; Kubo Chern number ≤ 1e-8; quantum weight ≤ 1e-6 relative |
@@ -676,17 +686,20 @@ that many bands below the DFT gap at every DFT k-point whose gap is wider than t
 from the sampled mesh by a compass search (`refine_edges`), so `gap_floor_meV` alone
 tells a gap from a touching, and the refined gap isolates the set.
 
-TOPOLOGY and BERRY take the Chern number from `chern_cells`, not from Wilson loops as the
-driver does: beside a gap of a few meV the loops can wind a wrong number of times and look
+TOPOLOGY and BERRY take the Chern number, and TOPOLOGY Z2, from `chern_cells`, not from Wilson
+loops as the driver does: beside a gap of a few meV the loops can give a wrong number and look
 resolved. `chern_cells` in the plane's record (in `berry`) says how far the cells went.
 
-- TOPOLOGY: `chern` and `converged` are the cells'. The loops, with adaptive transverse
-  refinement, still give the Wannier-centre flow and Z2; `chern_raw` is their winding and
-  `wilson_loops` their own verdict. Where they do not carry the plane's Chern number, the
-  warning `wilson_flow_unresolved` says so and `z2_ambiguous` is true: raise `loop_points`.
-  Loops that miss curvature on both sides of a time-reversal-invariant plane can still wind
-  0 times, as they should, with a wrong Z2: beside a gap of a few meV repeat a Z2 with more
-  `loop_points`.
+- TOPOLOGY: `chern`, `converged`, `z2` and `z2_ambiguous` are the cells'. The loops, with
+  adaptive transverse refinement, still give the Wannier-centre flow; `chern_raw` is their
+  winding, `z2_crossings` their count and `wilson_loops` their own verdict, Z2 included. Where
+  they do not carry the plane's Chern number or Z2, the warning `wilson_flow_unresolved` says
+  so: the flow in the figure is wrong there. More `loop_points` mend it, or for a Z2 more
+  `transverse_points`: the loops are added where the sum of the centres jumps, and two that
+  jump against each other leave no trace in it.
+- Z2 is ambiguous where the cells tell none (`chern_cells.z2` is null): the plane
+  has a Chern number, its centres are no Kramers pairs (`chern_cells.kramers_split`; a Z2
+  forced on without time reversal), or cells are left to quarter. `z2` is then the loops'.
 - BERRY: `chern_wilson` is the cells' number, beside the Kubo integral and the mesh that
   would resolve its curvature peak.
 

@@ -1,4 +1,4 @@
-"""The QUEER_TOPOLOGY step: Wilson-loop Chern numbers and Z2 with the PythTB driver's semantics.
+"""The QUEER_TOPOLOGY step: Chern numbers, Wannier-centre flows and Z2 with the PythTB driver's semantics.
 
 :func:`run_topology` follows the Generator driver's ``run_topology`` on the
 model of :class:`~queer.compat.generator.wannier_steps.WannierStepContext`:
@@ -19,15 +19,17 @@ model of :class:`~queer.compat.generator.wannier_steps.WannierStepContext`:
   until the winding is resolved and the Z2 flow unambiguous (adaptive
   refinement). Its links are exact diagonal-embedding overlaps that close on the
   first point's states at k + G, which equals the driver's closing phase;
-- the Chern number is not the loops': a gap of a few meV gathers the curvature in
-  a spot that can pass between a loop's points with the wrong sign, in a winding
-  that looks resolved. ``chern`` and ``converged`` come from
-  :func:`~queer.observables.topology.chern_cells`, whose cells shrink there
-  (``chern_cells``); ``chern_raw`` stays the loops' winding and ``wilson_loops``
-  their own verdict. Where the two differ the flow misses the spot: a warning
-  says so and its Z2 is ambiguous;
+- the Chern number and Z2 are not the loops': a gap of a few meV gathers the
+  curvature in a spot that can pass between a loop's points, or between two
+  loops, with the wrong sign, in a flow that looks resolved. ``chern``, ``converged``, ``z2`` and
+  ``z2_ambiguous`` come from :func:`~queer.observables.topology.chern_cells`,
+  whose cells shrink there (``chern_cells``); ``chern_raw`` stays the loops'
+  winding, ``z2_crossings`` their count and ``wilson_loops`` their own verdict.
+  Where the two differ the flow misses the spot, and a warning says so. A plane
+  whose cells tell no Z2 (no Kramers pairs, a Chern number, cells left to
+  quarter) keeps the loops' one, ambiguous;
 - a 3D model with Z2 reports the strong and weak indices; a 2D model reports
-  ``nu``, the first plane's Z2 as computed even when its flow is ambiguous.
+  ``nu``, the first plane's Z2 as computed even when it is ambiguous.
 
 Each plane writes ``Out/wcc_k{c}_{v}.json`` (``t``, ``berry_phase``, ``wcc``,
 ``gap_midpoints``) and its WCC-flow figure. A Wilson loop QUEER refuses (a
@@ -86,48 +88,80 @@ def wcc_name(fixed: int, value: float) -> str:
     return f"wcc_k{fixed + 1}_{value:g}".replace(".", "p")
 
 
-def plane_chern(context: WannierStepContext, fixed: int, value: float, occupied: int) -> ObservableResult:
-    """The plane's Chern number from cells that shrink where the curvature gathers; a refusal is a numerical error."""
+def plane_chern(
+    context: WannierStepContext, fixed: int, value: float, occupied: int, z2: bool = False
+) -> ObservableResult:
+    """The plane's Chern number, and Z2, from cells that shrink where the curvature gathers.
+
+    A refusal is a numerical error.
+    """
     name = f"k{fixed + 1}={value:g}"
     options = context.parallel(f"Chern number, {name}", 3, 4 * CHERN_CELLS**2, chunk=4)
     try:
         return chern_cells(
-            context.model, fixed, value, occupied_bands=occupied, cells=CHERN_CELLS, execution=options
+            context.model,
+            fixed,
+            value,
+            occupied_bands=occupied,
+            cells=CHERN_CELLS,
+            z2=z2,
+            execution=options,
         )
     except ValueError as error:
         raise RunnerError(ERR_NUMERICAL, f"The Chern number on the plane {name} failed: {error}") from error
 
 
 def cells_record(counted: ObservableResult) -> dict[str, Any]:
-    """How far the cells of :func:`plane_chern` went, for the results document."""
-    return {
+    """How far the cells of :func:`plane_chern` went, for the results document.
+
+    With ``z2``: the index (None when they tell none), the points of its two lines and
+    the part of the circle inside the Kramers pairs of their centres.
+    """
+    record: dict[str, Any] = {
         "largest_cell": 1.0 / int(counted.metadata["cells"]),
         "computed": int(counted.metadata["computed_cells"]),
         "smallest_cell": float(counted.metadata["smallest_cell"]),
         "largest_cell_flux": float(counted["largest_cell_flux"]),
         "smallest_link": float(counted["smallest_link"]),
     }
+    if "z2" in counted.arrays:
+        record["z2"] = int(counted["z2"]) if bool(counted["z2_converged"]) else None
+        record["line_points"] = [int(points) for points in counted.metadata["line_points"]]
+        record["kramers_split"] = float(counted["kramers_split"])
+    return record
 
 
 def flow_warning(plane: Mapping[str, Any]) -> str:
-    """Why the Wannier-centre flow of a plane does not carry its Chern number."""
+    """Why the Wannier-centre flow of a plane does not carry its Chern number or Z2."""
     name, winding = f"k{plane['fixed_axis'] + 1} = {plane['value']:g}", plane["chern_raw"]
-    lost = "Wannier-centre flow and Z2" if "z2" in plane else "Wannier-centre flow"
+    lost = "Wannier-centre flow and Z2" if plane.get("z2_ambiguous") else "Wannier-centre flow"
     head = f"the Wilson loops on the plane {name} "
-    if not plane["wilson_loops"]["converged"]:
+    loops = plane["wilson_loops"]
+    if loops["converged"] and loops["chern"] == plane["chern"]:
+        if loops["z2_ambiguous"]:
+            return (
+                f"{head}leave Z2 open, and it is {plane['z2']}: do not read it off their {lost}; raise "
+                "max_refinements or loop_points"
+            )
+        return (
+            f"{head}give Z2 = {loops['z2']}, but it is {plane['z2']}: the states beside a small gap turn "
+            f"between the {plane['loop_points']} points of a loop or between two loops, and their {lost} "
+            "misses it; raise loop_points or transverse_points"
+        )
+    if not loops["converged"]:
         return (
             f"{head}have not settled (winding {winding:+.3f}; the Chern number is {plane['chern']}): do not "
             f"rely on their {lost}; raise max_refinements or loop_points"
         )
     return (
-        f"{head}give {plane['wilson_loops']['chern']}, but the Chern number is {plane['chern']}: the curvature "
+        f"{head}give {loops['chern']}, but the Chern number is {plane['chern']}: the curvature "
         f"beside a small gap passes between the {plane['loop_points']} points of a loop and is missing from "
         f"their {lost}; raise loop_points"
     )
 
 
 def run_topology(context: WannierStepContext) -> None:
-    """Wilson loops per plane: Chern numbers and, with time reversal, Z2."""
+    """Per plane its Wannier-centre flow, Chern number and, with time reversal, Z2."""
     params = context.params
     record = context.record
     occupation = context.resolve_occupation()
@@ -193,7 +227,7 @@ def run_topology(context: WannierStepContext) -> None:
             raise RunnerError(
                 ERR_NUMERICAL, f"Wilson loops on the plane k{fixed + 1} = {value:g} failed: {error}"
             ) from error
-        counted = plane_chern(context, fixed, value, occupied)
+        counted = plane_chern(context, fixed, value, occupied, z2=want_z2)
         converged, resolved = bool(counted["converged"]), bool(flow["converged"])
         followed = converged and resolved and int(flow["chern"]) == int(counted["chern"])
         plane: dict[str, Any] = {
@@ -214,13 +248,14 @@ def run_topology(context: WannierStepContext) -> None:
         midpoints = None
         if "z2" in flow.arrays:
             midpoints = flow["gap_midpoints"]
-            # Loops that miss curvature can miss a jump of the centres too.
-            ambiguous = bool(flow["z2_ambiguous"]) or not followed
-            plane["wilson_loops"]["z2_ambiguous"] = bool(flow["z2_ambiguous"])
-            plane["z2"] = int(flow["z2"])
-            plane["z2_ambiguous"] = ambiguous
+            index = plane["chern_cells"].setdefault("z2", None)  # an odd set has no pairs to count
+            loops_z2 = int(flow["z2"])
+            plane["wilson_loops"].update(z2=loops_z2, z2_ambiguous=bool(flow["z2_ambiguous"]))
+            plane["z2"] = loops_z2 if index is None else index
+            plane["z2_ambiguous"] = index is None
             plane["z2_crossings"] = int(flow["z2_crossings"])
-            z2_by_plane[(fixed, value)] = None if ambiguous else plane["z2"]
+            z2_by_plane[(fixed, value)] = index
+            followed = followed and index in (None, loops_z2)
         name = wcc_name(fixed, value)
         data_file = f"{OUT_DIR}/{name}.json"
         transverse_values = flow["transverse"]

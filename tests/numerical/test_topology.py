@@ -3,7 +3,17 @@
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
-from tight_binding_models import kane_mele, moved, quadratic_touching, qwz, rice_mele
+from tight_binding_models import (
+    beside_each_other,
+    inverted_bands,
+    kane_mele,
+    kane_mele_closing,
+    moved,
+    quadratic_touching,
+    qwz,
+    rice_mele,
+    turned,
+)
 
 from queer.models.evaluation import states
 from queer.observables import topology
@@ -19,6 +29,7 @@ from queer.observables.topology import (
 from queer.physics.topology import (
     chern_from_phases,
     kramers_degenerate,
+    kramers_phase_sum,
     plane_axes,
     wrap_phase,
     z2_from_wcc,
@@ -124,6 +135,104 @@ def test_cells_that_may_not_shrink_enough_are_not_called_converged():
     assert not bool(capped["converged"]) and capped.metadata["computed_cells"] <= 200
     with pytest.raises(ValueError, match="cells"):
         chern_cells(model, 2, occupied_bands=1, cells=2)
+
+
+# This bond closes the gap of the Kane-Mele layer midway between two of 81 points along either axis.
+BETWEEN_THE_POINTS = -2 * np.cos(2 * np.pi * 27.5 / 81)
+
+
+def cells_z2(model, value=0.0, *, fixed=2, occupied=2):
+    found = chern_cells(model, fixed, value, occupied_bands=occupied, cells=24, z2=True)
+    assert bool(found["z2_converged"]) and int(found["chern"]) == 0
+    assert abs(float(found["z2_raw"]) - round(float(found["z2_raw"]))) < 1e-9
+    assert float(found["kramers_split"]) < 1e-6
+    return int(found["z2"])
+
+
+@pytest.mark.parametrize("onsite,expected", [(1.0, 1), (2.5, 0)])
+def test_the_cells_give_the_z2_of_the_kane_mele_layer(onsite, expected):
+    assert cells_z2(kane_mele(onsite)) == expected
+    # Both spins on their own, every level twice: the centres of the lines are pairs all the same.
+    assert cells_z2(kane_mele(onsite, rashba=0.0)) == expected
+
+
+@pytest.mark.parametrize("half_gap", [1e-2, 3e-4, 1e-5])
+@pytest.mark.parametrize("on_a_line", [False, True])
+def test_the_cells_tell_z2_beside_a_closing_gap_between_the_points_of_a_loop(half_gap, on_a_line):
+    """The gap closes at k and -k, one in each half of the plane or both on the line k_b = 0."""
+    onsite, closing = kane_mele_closing(BETWEEN_THE_POINTS)
+    loops = []
+    for side, expected in ((-1, 1), (1, 0)):
+        model = kane_mele(onsite + side * half_gap, rashba=0.0, bond=BETWEEN_THE_POINTS)
+        levels = model.energies(np.array([closing, -closing]))
+        assert_allclose(levels[2] - levels[1], 2 * half_gap, rtol=1e-6)
+        model = turned(model) if on_a_line else model
+        assert cells_z2(model) == expected
+        if half_gap == 3e-4:
+            loops.append(
+                wilson_plane(model, 2, occupied_bands=2, max_refinements=12, z2=True, refinement="adaptive")
+            )
+    if loops:  # what the cells are for: the loops see no difference, and nothing tells
+        assert len({int(result["z2"]) for result in loops}) == 1
+        assert all(bool(result["converged"]) and int(result["chern"]) == 0 for result in loops)
+        assert not any(bool(result["z2_ambiguous"]) for result in loops)
+
+
+@pytest.mark.parametrize("mass,expected", [(-2, (0, 1)), (0, (1, 1)), (2, (1, 0))])
+@pytest.mark.parametrize("half_gap", [0.3, 1e-3, 1e-6])
+def test_the_cells_tell_z2_beside_a_closing_at_a_time_reversal_invariant_momentum(mass, expected, half_gap):
+    """At Gamma, at X and Y together (Z2 stays) and at M: neither half holds a flux, only the lines tell."""
+    for side, index in zip((-1, 1), expected):
+        assert cells_z2(inverted_bands(mass + side * half_gap)) == index
+
+
+def test_the_cells_give_the_indices_of_a_strong_insulator_beside_its_transition():
+    for mass, strong in ((3 - 1e-3, 1), (3 + 1e-3, 0)):
+        model = inverted_bands(mass, dimensions=3)
+        planes = topology_planes([0, 1, 2])
+        found = {plane: cells_z2(model, plane[1], fixed=plane[0]) for plane in planes}
+        expected = {"nu1": strong, "nu2": strong, "nu3": strong, "nu0": strong, "consistent": True}
+        assert z2_indices(found) == expected
+
+
+def test_the_z2_of_several_pairs_is_the_sum_of_theirs():
+    onsite, _ = kane_mele_closing()
+    below, above, wide = (kane_mele(value, rashba=0.0) for value in (onsite - 1e-3, onsite + 1e-3, 1.0))
+    cases = (((below, above, wide), 0), ((below, above, above), 1), ((below, below, wide), 1))
+    for layers, expected in cases:
+        assert cells_z2(beside_each_other(layers), occupied=6) == expected
+
+
+def test_the_cells_tell_no_z2_where_there_is_none():
+    assert "z2" not in chern_cells(qwz(-1), 2, occupied_bands=1, cells=12, z2=True).arrays  # an odd set
+    assert "z2" not in chern_cells(kane_mele(1.0), 2, 0.25, occupied_bands=2, cells=12, z2=True).arrays
+    assert "z2" not in chern_cells(kane_mele(1.0), 2, occupied_bands=2, cells=12).arrays
+    # A Chern number, no pairs, and cells or lines that may not shrink enough.
+    both = beside_each_other([qwz(mass, centres=np.zeros((2, 3))) for mass in (-1, -1.2)])
+    pair = chern_cells(both, 2, occupied_bands=2, cells=12, z2=True)
+    assert int(pair["chern"]) == 2 and bool(pair["converged"]) and not bool(pair["z2_converged"])
+    single = beside_each_other([rice_mele(0.4, 1.0, staggered=0.3), rice_mele(1.0, 0.4, staggered=0.3)])
+    apart = chern_cells(single, 2, occupied_bands=2, cells=12, z2=True)
+    assert bool(apart["converged"]) and float(apart["kramers_split"]) > topology.KRAMERS_SPLIT
+    assert not bool(apart["z2_converged"])
+    for options in ({"max_halvings": 1}, {"max_cells": 200}):
+        capped = chern_cells(inverted_bands(2 - 1e-4), 2, occupied_bands=2, cells=12, z2=True, **options)
+        assert not bool(capped["z2_converged"])
+    odd = chern_cells(kane_mele(1.0), 2, occupied_bands=2, cells=13, z2=True)
+    assert odd.metadata["cells"] == 14 and bool(odd["z2_converged"]) and int(odd["z2"]) == 1
+
+
+def test_a_pair_of_equal_centres_has_a_sum_modulo_two():
+    assert kramers_phase_sum([0.2, 0.2]) == pytest.approx((0.4, 0.0))
+    assert kramers_phase_sum([0.7, 0.7]) == pytest.approx((1.4, 0.0))
+    # Across the end of the circle: both ways of writing the pair at 0 agree.
+    total, split = kramers_phase_sum([0.999, 0.001])
+    assert min(total, 2.0 - total) < 1e-12 and split == pytest.approx(0.002)
+    total, split = kramers_phase_sum([0.998, 0.4, 0.002, 0.4])
+    assert (total, split) == pytest.approx((0.8, 0.004))
+    assert kramers_phase_sum([0.1, 0.6])[1] == pytest.approx(0.5) and kramers_phase_sum([]) == (0.0, 0.0)
+    with pytest.raises(ValueError, match="even"):
+        kramers_phase_sum([0.1, 0.2, 0.3])
 
 
 def test_refinement_doubles_until_resolved_and_reuses_the_coarser_loops():

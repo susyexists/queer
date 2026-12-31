@@ -410,11 +410,23 @@ source_references = ["docs/generator_services.md#numerical-ports-of-the-pythtb-e
 independent_tests = ["tests/numerical/test_topology.py::test_the_cells_give_the_qwz_phase_diagram", "tests/numerical/test_topology.py::test_the_cells_follow_a_closing_gap_between_the_points_of_a_loop", "tests/numerical/test_topology.py::test_the_cells_see_a_whole_quantum_in_one_of_them", "tests/numerical/test_topology.py::test_a_closing_on_the_edge_of_two_cells_counts_once"]
 
 [[equations]]
+id = "topology.cell_flux_z2"
+expression = "Z2 = (P(0) - P(1/2) - F/(2*pi)) mod 2; F = sum of topology.cell_flux_chern over the cells with 0 <= k_b <= 1/2, P(t) = sum of 2*x_n over the Kramers pairs of WCCs x_n(t), less the phases of the points the loop k_b = t has beyond the cells' corners"
+input_units = "WCCs: fractions of the loop lattice vector; F: radian"
+output_units = "dimensionless"
+assumptions = ["Time-reversal-invariant plane k_c = 0 or 1/2 whose filled bands are gapped and even in number", "The WCCs on k_b = 0 and k_b = 1/2 are Kramers pairs"]
+conventions = ["A pair is defined modulo 1 and twice its centre modulo 2, which the sum of the WCCs alone (modulo 1) does not tell", "WCCs pair with their neighbours on the circle in the way that leaves less of it inside the pairs; that part, 0 with time reversal, must stay below 0.1", "Points are added to the two loops in time-reversed pairs until min sing(U) >= 0.99 along every link", "Settled with converged cells and lines and C = 0"]
+canonical = "queer.observables.topology:chern_cells"
+specialized_backends = []
+source_references = ["docs/generator_services.md#numerical-ports-of-the-pythtb-engine", "https://doi.org/10.1103/PhysRevB.74.195312"]
+independent_tests = ["tests/numerical/test_topology.py::test_the_cells_give_the_z2_of_the_kane_mele_layer", "tests/numerical/test_topology.py::test_the_cells_tell_z2_beside_a_closing_gap_between_the_points_of_a_loop", "tests/numerical/test_topology.py::test_the_cells_tell_z2_beside_a_closing_at_a_time_reversal_invariant_momentum", "tests/numerical/test_topology.py::test_the_z2_of_several_pairs_is_the_sum_of_theirs"]
+
+[[equations]]
 id = "topology.z2_largest_gap"
 expression = "z_j = midpoint of the largest gap between the WCCs at t_j; Z2 = (sum_j #{x in WCC(t_(j+1)): min(z_j, z_(j+1)) <= x < max(z_j, z_(j+1))}) mod 2 over t in [0, 1/2]"
 input_units = "WCCs and midpoints: fractions of the loop lattice vector"
 output_units = "dimensionless"
-assumptions = ["Time-reversal-invariant plane k_c = 0 or 1/2 with Kramers-degenerate TRIMs", "The flow is sampled finely enough that the largest-gap midpoint moves continuously"]
+assumptions = ["Time-reversal-invariant plane k_c = 0 or 1/2 with Kramers-degenerate TRIMs", "The flow is sampled finely enough that the largest-gap midpoint moves continuously, and its loops finely enough for the curvature beside a small gap"]
 conventions = ["A step is ambiguous when a centre lies within pos_tol (circular distance) of either midpoint; an ambiguous plane refines like an unresolved winding", "The Kramers check pairs sorted levels (0,1), (2,3), ... and requires every split below its tolerance"]
 canonical = "queer.physics.topology:z2_from_wcc"
 specialized_backends = []
