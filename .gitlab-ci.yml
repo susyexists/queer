@@ -1,0 +1,75 @@
+# The development pipeline: it runs once per merge request. Merges are fast-forward
+# only, so the commit that lands on main is the one tested here. A release is a v* tag
+# on GitHub, where .github/workflows/release.yml tests, builds and publishes it.
+
+stages: [test, distribution]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+default:
+  image: "python:3.13-slim@sha256:eb43ff125d8d58d7449dcba7d336c23bcac412f526d861db493b9994d8010280"
+  interruptible: true
+  timeout: 90m
+  retry:
+    max: 2
+    when: [runner_system_failure, scheduler_failure, stuck_or_timeout_failure, api_failure]
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git > /dev/null
+    - pip install --quiet --no-cache-dir --root-user-action=ignore "uv==$UV_VERSION"
+
+variables:
+  UV_VERSION: "0.13.16"
+  UV_NO_CACHE: "1"
+  MPLBACKEND: Agg
+  # One thread per test worker: the workers share the job's cores.
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  TEST_WORKERS: "4"
+  EXTRAS: "--extra plot --extra symmetry --extra animation --extra notebook --extra precision"
+  LINTED: "src tests scripts/runs scripts/hpc scripts/validation examples benchmarks notebooks/active"
+
+acceptance:
+  stage: test
+  parallel:
+    matrix:
+      - PYTHON: ["3.11", "3.12", "3.13", "3.14"]
+  script:
+    - uv sync --locked $EXTRAS --group dev --python "$PYTHON"
+    - .venv/bin/ruff check $LINTED
+    - .venv/bin/ruff format --check $LINTED
+    - .venv/bin/mypy
+    # worksteal: a few files hold most of the time, so an idle worker takes tests from a busy one.
+    - .venv/bin/python -m pytest -m 'not packaging' -n "$TEST_WORKERS" --dist worksteal --durations=40 --cov=queer --cov-report=xml --cov-report=term
+  coverage: '/^TOTAL.*\s(\d+%)$/'
+  artifacts:
+    paths: [coverage.xml]
+    expire_in: 1 week
+
+acceleration:
+  stage: test
+  variables:
+    NUMBA_NUM_THREADS: "2"
+  script:
+    - uv sync --locked --extra acceleration --extra precision --group dev --python 3.13
+    - .venv/bin/python -c 'from queer.finite_field.transport.kernels import HAVE_NUMBA; assert HAVE_NUMBA'
+    - .venv/bin/python -m pytest tests/numerical/test_finite_field_science.py::test_optional_compiled_response_matches_numpy tests/numerical/test_finite_field_spin.py::test_optional_compiled_current_keeps_implicit_spin_normalization
+
+producer-adapters:
+  stage: test
+  script:
+    - uv sync --locked --extra mace --extra hamgnn --group dev --python 3.13
+    - .venv/bin/python -c 'import torch, torch_geometric; from mace import modules'
+    - .venv/bin/python -m pytest tests/unit/test_mace_force_adapter.py tests/unit/test_mace_model_smoke.py tests/unit/test_hamgnn_bridge.py
+
+distribution:
+  stage: distribution
+  script:
+    - uv sync --locked $EXTRAS --group dev --python 3.13
+    - .venv/bin/python -m pytest -m packaging
+    - .venv/bin/python -m build
+  artifacts:
+    paths: [dist/]
+    expire_in: 1 week

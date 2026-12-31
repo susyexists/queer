@@ -51,3 +51,18 @@ def test_publish_job_releases_the_built_files_and_their_checksums():
 def test_acceptance_matrix_is_unchanged():
     assert JOBS["acceptance"]["strategy"]["matrix"]["python"] == ["3.11", "3.12", "3.13", "3.14"]
     assert JOBS["release"]["needs"] == ["acceptance", "backend-acceptance"]
+
+
+def test_the_development_pipeline_tests_what_the_release_tests():
+    """GitLab runs it per merge request; a check may not go missing in one of the two."""
+    pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text())
+    pythons = pipeline["acceptance"]["parallel"]["matrix"][0]["PYTHON"]
+    assert pythons == JOBS["acceptance"]["strategy"]["matrix"]["python"]
+    ours = "\n".join(pipeline["acceptance"]["script"])
+    for check in ("ruff check", "ruff format --check", "mypy", "pytest -m 'not packaging'"):
+        assert check in ours and any(check in script for script in scripts("acceptance"))
+    assert any("pytest -m packaging" in line for line in pipeline["distribution"]["script"])
+    optional = yaml.safe_load((ROOT / ".github/workflows/backend-acceptance.yml").read_text())["jobs"]
+    for job, content in optional.items():
+        tested = [step["run"] for step in content["steps"] if "pytest" in step.get("run", "")]
+        assert tested and set(tested) <= set(pipeline[job]["script"]), job
