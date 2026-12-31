@@ -7,17 +7,14 @@ name = "queer"
 version = "1.12.1"
 description = "Native electronic responses, crystal, atomistic and Hamiltonian workflows"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = "==3.13.*"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "QUEER Development Team", email = "susy@materials.wiki"}]
 dependencies = ["numpy>=1.26", "scipy>=1.11", "joblib>=1.3", "threadpoolctl>=3.2"]
 classifiers = [
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
-  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Physics",
 ]
 
@@ -59,7 +56,7 @@ markers = [
 ]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py313"
 line-length = 110
 extend-exclude = ["scripts/archive", "scripts/figures", "notebooks/archive", "tests/oracles"]
 
@@ -67,7 +64,7 @@ extend-exclude = ["scripts/archive", "scripts/figures", "notebooks/archive", "te
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.13"
 ignore_missing_imports = true
 check_untyped_defs = true
 # Vendored reference sources that ported functions are tested against.

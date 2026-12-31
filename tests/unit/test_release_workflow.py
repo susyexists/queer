@@ -1,5 +1,7 @@
 """The tag workflow publishes exactly the CI-built distributions with their checksums."""
 
+import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -48,16 +50,24 @@ def test_publish_job_releases_the_built_files_and_their_checksums():
     assert not any("-m build" in script for script in scripts("publish"))
 
 
-def test_acceptance_matrix_is_unchanged():
-    assert JOBS["acceptance"]["strategy"]["matrix"]["python"] == ["3.11", "3.12", "3.13", "3.14"]
+def test_the_release_waits_for_its_acceptance_jobs():
     assert JOBS["release"]["needs"] == ["acceptance", "backend-acceptance"]
+
+
+def test_every_pipeline_uses_the_one_supported_python():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert project["requires-python"] == "==3.13.*"
+    for path in (
+        ".gitlab-ci.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/backend-acceptance.yml",
+    ):
+        assert set(re.findall(r"--python (\S+)", (ROOT / path).read_text())) == {"3.13"}, path
 
 
 def test_the_development_pipeline_tests_what_the_release_tests():
     """GitLab runs it per merge request; a check may not go missing in one of the two."""
     pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text())
-    pythons = pipeline["acceptance"]["parallel"]["matrix"][0]["PYTHON"]
-    assert pythons == JOBS["acceptance"]["strategy"]["matrix"]["python"]
     ours = "\n".join(pipeline["acceptance"]["script"])
     for check in ("ruff check", "ruff format --check", "mypy", "pytest -m 'not packaging'"):
         assert check in ours and any(check in script for script in scripts("acceptance"))

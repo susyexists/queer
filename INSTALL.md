@@ -1,6 +1,6 @@
 # Installation and environments
 
-Use Python 3.11–3.14. The reference development/HPC environment uses Python 3.13.
+Use Python 3.13, the only supported version.
 
 ```bash
 uv sync --locked --all-extras --group dev --python 3.13

@@ -27,17 +27,16 @@ variables:
   # One thread per test worker: the workers share the job's cores.
   OMP_NUM_THREADS: "1"
   OPENBLAS_NUM_THREADS: "1"
-  TEST_WORKERS: "4"
   EXTRAS: "--extra plot --extra symmetry --extra animation --extra notebook --extra precision"
   LINTED: "src tests scripts/runs scripts/hpc scripts/validation examples benchmarks notebooks/active"
 
 acceptance:
   stage: test
-  parallel:
-    matrix:
-      - PYTHON: ["3.11", "3.12", "3.13", "3.14"]
+  variables:
+    TEST_WORKERS: "8"
+    KUBERNETES_CPU_LIMIT: "8"
   script:
-    - uv sync --locked $EXTRAS --group dev --python "$PYTHON"
+    - uv sync --locked $EXTRAS --group dev --python 3.13
     - .venv/bin/ruff check $LINTED
     - .venv/bin/ruff format --check $LINTED
     - .venv/bin/mypy

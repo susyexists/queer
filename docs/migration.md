@@ -1,5 +1,10 @@
 # Migration notes
 
+## After QUEER 1.12.1: Python 3.13 only
+
+- QUEER installs on Python 3.13 and on no other version: `requires-python` is `==3.13.*`. 1.12.1 is the
+  last release for Python 3.11, 3.12 and 3.14.
+
 ## QUEER 1.12.1: Z2 beside a small gap
 
 - The Z2 of `QUEER_TOPOLOGY` came from Wilson loops in every earlier release. Beside a gap of a few meV
