@@ -18,7 +18,7 @@ jobs:
       - run: .venv/bin/ruff check src tests scripts/runs scripts/hpc scripts/validation examples benchmarks notebooks/active
       - run: .venv/bin/ruff format --check src tests scripts/runs scripts/hpc scripts/validation examples benchmarks notebooks/active
       - run: .venv/bin/mypy
-      - run: .venv/bin/python -m pytest -m 'not packaging' -n 4 --dist worksteal
+      - run: .venv/bin/python -m pytest -m 'not packaging' -n 4 --dist worksteal --durations=40 -o faulthandler_timeout=900
   release:
     needs: [acceptance, backend-acceptance]
     runs-on: ubuntu-latest
