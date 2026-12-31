@@ -10,7 +10,7 @@ import json
 
 import numpy as np
 import pytest
-from tight_binding_models import cell_periodic_operators, haldane, kane_mele
+from tight_binding_models import cell_periodic_operators, haldane, kane_mele, moved, qwz
 from wannier90_files import Wannier90Job
 
 from queer.compat.generator import topology as topology_step
@@ -35,6 +35,8 @@ PLANE_KEYS = {
     "converged",
     "transverse_points",
     "loop_points",
+    "wilson_loops",
+    "chern_cells",
     "file",
 }
 Z2_KEYS = {"z2", "z2_ambiguous", "z2_crossings"}
@@ -101,6 +103,8 @@ def test_a_haldane_layer_has_the_drivers_wilson_flow_and_chern_number(generator_
     assert [plane[key] for key in ("fixed_axis", "value", "loop_axis", "transverse_axis")] == [2, 0.0, 0, 1]
     assert abs(plane["chern"]) == 1 and plane["chern_raw"] == pytest.approx(plane["chern"], abs=1e-6)
     assert plane["converged"] is True and plane["max_phase_step"] < np.pi / 2
+    assert plane["wilson_loops"] == {"chern": plane["chern"], "converged": True}
+    assert plane["chern_cells"]["largest_cell_flux"] <= 0.02 and plane["chern_cells"]["smallest_link"] >= 0.9
     # Loops are added only where the phase jumps: at least the even base count.
     assert plane["loop_points"] == 21 and plane["transverse_points"] >= 12
     assert plane["file"] == "Out/wcc_k3_0.json"
@@ -124,7 +128,7 @@ def test_a_haldane_layer_has_the_drivers_wilson_flow_and_chern_number(generator_
         ("Out/wcc_k3_0.png", "Wannier charge centres, k3 = 0", "plot"),
     ]
     stages = [plan["stage"] for plan in document["provenance"]["parallel"]]
-    assert stages == ["occupation", "gap refinement, 1 bands", "Wilson loops, k3=0"]
+    assert stages == ["occupation", "gap refinement, 1 bands", "Wilson loops, k3=0", "Chern number, k3=0"]
 
 
 def test_a_trivial_haldane_layer_has_chern_zero(tmp_path):
@@ -133,6 +137,50 @@ def test_a_trivial_haldane_layer_has_chern_zero(tmp_path):
     assert code == EXIT_OK
     (plane,) = document["topology"]["planes"]
     assert plane["chern"] == 0 and abs(plane["chern_raw"]) < 1e-6 and plane["converged"] is True
+
+
+@pytest.mark.parametrize(("side", "chern"), [(1, 1), (-1, 0)])
+def test_a_gap_below_a_mev_between_the_loops_points_has_the_right_chern_number(tmp_path, side, chern):
+    """The loops wind 0 times on both sides of the closing, resolved: only the cells tell them apart."""
+    centres = np.array([[0.0, 0.0, 5.0]] * 2)
+    write_model(tmp_path, moved(qwz(-2.0 + side * 2e-4, centres=centres), [0.5 / 81, 0.5 / 62, 0.0]))
+    code, document = run_topology(tmp_path, z2="on")
+    assert code == EXIT_OK, document.get("error")
+    topology = document["topology"]
+    assert topology["occupation"]["isolation_meV"] == pytest.approx(0.4, abs=1e-3)
+    (plane,) = topology["planes"]
+    assert plane["chern"] == chern and plane["converged"] is True
+    # What the loops say stays beside it, for the flow they draw and for a run that has only them.
+    assert plane["wilson_loops"]["chern"] == 0 and plane["wilson_loops"]["converged"] is True
+    assert plane["chern_raw"] == pytest.approx(0.0, abs=1e-6)
+    missed = topology_step.WARN_FLOW_UNRESOLVED in document["warning_codes"]
+    assert missed is (chern != 0)
+    if missed:
+        assert plane["z2_ambiguous"] is True
+        text = document["warnings"][document["warning_codes"].index(topology_step.WARN_FLOW_UNRESOLVED)]
+        assert "give 0, but the Chern number is 1" in text and "81 points" in text
+
+
+def test_unsettled_loops_leave_the_chern_number_but_not_z2(tmp_path):
+    write_model(tmp_path, haldane(staggered=0.2))
+    code, document = run_topology(tmp_path, z2="on", loop_points=21, transverse_points=2, max_refinements=0)
+    assert code == EXIT_OK
+    (plane,) = document["topology"]["planes"]
+    assert plane["wilson_loops"]["chern"] is None and plane["wilson_loops"]["converged"] is False
+    assert abs(plane["chern"]) == 1 and plane["converged"] is True and plane["z2_ambiguous"] is True
+    assert document["warning_codes"][-1] == topology_step.WARN_FLOW_UNRESOLVED
+    assert "have not settled" in document["warnings"][-1]
+
+
+def test_cells_left_to_quarter_leave_no_chern_number(tmp_path, monkeypatch):
+    cells = topology_step.chern_cells
+    monkeypatch.setattr(topology_step, "chern_cells", lambda *a, **k: cells(*a, **{**k, "max_halvings": 0}))
+    centres = np.array([[0.0, 0.0, 5.0]] * 2)
+    write_model(tmp_path, qwz(-2.0 + 1e-3, centres=centres))
+    code, document = run_topology(tmp_path, **FAST)
+    assert code == EXIT_OK
+    (plane,) = document["topology"]["planes"]
+    assert plane["chern"] is None and plane["converged"] is False
 
 
 @pytest.mark.parametrize(("onsite", "mode", "nu"), [(1.0, "auto", 1), (2.5, "auto", 0), (1.0, "off", None)])

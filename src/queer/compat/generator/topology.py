@@ -17,9 +17,15 @@ model of :class:`~queer.compat.generator.wannier_steps.WannierStepContext`:
   loop and ``transverse_points`` loops rounded up to an even count, with loops
   added where the Berry phase jumps for at most ``max_refinements`` rounds
   until the winding is resolved and the Z2 flow unambiguous (adaptive
-  refinement). An unresolved plane reports ``chern`` null beside its raw
-  winding. Its links are exact diagonal-embedding overlaps that close on the
+  refinement). Its links are exact diagonal-embedding overlaps that close on the
   first point's states at k + G, which equals the driver's closing phase;
+- the Chern number is not the loops': a gap of a few meV gathers the curvature in
+  a spot that can pass between a loop's points with the wrong sign, in a winding
+  that looks resolved. ``chern`` and ``converged`` come from
+  :func:`~queer.observables.topology.chern_cells`, whose cells shrink there
+  (``chern_cells``); ``chern_raw`` stays the loops' winding and ``wilson_loops``
+  their own verdict. Where the two differ the flow misses the spot: a warning
+  says so and its Z2 is ambiguous;
 - a 3D model with Z2 reports the strong and weak indices; a 2D model reports
   ``nu``, the first plane's Z2 as computed even when its flow is ambiguous.
 
@@ -37,13 +43,15 @@ from typing import Any
 
 import numpy as np
 
-from ...observables.topology import topology_planes, trim_points, wilson_plane
+from ...observables.result import ObservableResult
+from ...observables.topology import chern_cells, topology_planes, trim_points, wilson_plane
 from ...physics.topology import kramers_degenerate, plane_axes, z2_indices
 from . import occupation as filling
 from .plots import new_figure, save_figure
 from .results import (
     ERR_NUMERICAL,
     OUT_DIR,
+    WARN_FLOW_UNRESOLVED,
     WARN_PLOT_SKIPPED,
     WARN_Z2_FORCED,
     RunnerError,
@@ -56,6 +64,8 @@ NOT_GAPPED_REASON = (
     "occupied_bands to the band count of an isolated group."
 )
 Z2_FORCED_WARNING = "Z2 forced on without Kramers degeneracy: it is not a well-defined invariant here."
+# Cells of the Chern number along each axis at the start: a multiple of 3 puts K on a corner.
+CHERN_CELLS = 60
 
 
 def step_planes(requested: Any, periodic: Sequence[int]) -> list[tuple[int, float]]:
@@ -74,6 +84,46 @@ def step_planes(requested: Any, periodic: Sequence[int]) -> list[tuple[int, floa
 def wcc_name(fixed: int, value: float) -> str:
     """``wcc_k{c}_{v}`` of a plane, with ``p`` for the decimal point (``wcc_k3_0p5``)."""
     return f"wcc_k{fixed + 1}_{value:g}".replace(".", "p")
+
+
+def plane_chern(context: WannierStepContext, fixed: int, value: float, occupied: int) -> ObservableResult:
+    """The plane's Chern number from cells that shrink where the curvature gathers; a refusal is a numerical error."""
+    name = f"k{fixed + 1}={value:g}"
+    options = context.parallel(f"Chern number, {name}", 3, 4 * CHERN_CELLS**2, chunk=4)
+    try:
+        return chern_cells(
+            context.model, fixed, value, occupied_bands=occupied, cells=CHERN_CELLS, execution=options
+        )
+    except ValueError as error:
+        raise RunnerError(ERR_NUMERICAL, f"The Chern number on the plane {name} failed: {error}") from error
+
+
+def cells_record(counted: ObservableResult) -> dict[str, Any]:
+    """How far the cells of :func:`plane_chern` went, for the results document."""
+    return {
+        "largest_cell": 1.0 / int(counted.metadata["cells"]),
+        "computed": int(counted.metadata["computed_cells"]),
+        "smallest_cell": float(counted.metadata["smallest_cell"]),
+        "largest_cell_flux": float(counted["largest_cell_flux"]),
+        "smallest_link": float(counted["smallest_link"]),
+    }
+
+
+def flow_warning(plane: Mapping[str, Any]) -> str:
+    """Why the Wannier-centre flow of a plane does not carry its Chern number."""
+    name, winding = f"k{plane['fixed_axis'] + 1} = {plane['value']:g}", plane["chern_raw"]
+    lost = "Wannier-centre flow and Z2" if "z2" in plane else "Wannier-centre flow"
+    head = f"the Wilson loops on the plane {name} "
+    if not plane["wilson_loops"]["converged"]:
+        return (
+            f"{head}have not settled (winding {winding:+.3f}; the Chern number is {plane['chern']}): do not "
+            f"rely on their {lost}; raise max_refinements or loop_points"
+        )
+    return (
+        f"{head}give {plane['wilson_loops']['chern']}, but the Chern number is {plane['chern']}: the curvature "
+        f"beside a small gap passes between the {plane['loop_points']} points of a loop and is missing from "
+        f"their {lost}; raise loop_points"
+    )
 
 
 def run_topology(context: WannierStepContext) -> None:
@@ -143,24 +193,30 @@ def run_topology(context: WannierStepContext) -> None:
             raise RunnerError(
                 ERR_NUMERICAL, f"Wilson loops on the plane k{fixed + 1} = {value:g} failed: {error}"
             ) from error
-        chern_raw = float(flow["chern_raw"])
+        counted = plane_chern(context, fixed, value, occupied)
+        converged, resolved = bool(counted["converged"]), bool(flow["converged"])
+        followed = converged and resolved and int(flow["chern"]) == int(counted["chern"])
         plane: dict[str, Any] = {
             "fixed_axis": fixed,
             "value": value,
             "loop_axis": a,
             "transverse_axis": b,
-            # An unconverged winding is no integer: the raw value says how far off.
-            "chern": int(flow["chern"]) if bool(flow["converged"]) else None,
-            "chern_raw": chern_raw,
+            "chern": int(counted["chern"]) if converged else None,
+            # The loops' winding: no integer when they are unresolved.
+            "chern_raw": float(flow["chern_raw"]),
             "max_phase_step": float(flow["max_phase_step"]),
-            "converged": bool(flow["converged"]),
+            "converged": converged,
             "transverse_points": int(flow.metadata["transverse_points"]),
             "loop_points": loop_points,
+            "wilson_loops": {"chern": int(flow["chern"]) if resolved else None, "converged": resolved},
+            "chern_cells": cells_record(counted),
         }
         midpoints = None
         if "z2" in flow.arrays:
             midpoints = flow["gap_midpoints"]
-            ambiguous = bool(flow["z2_ambiguous"])
+            # Loops that miss curvature can miss a jump of the centres too.
+            ambiguous = bool(flow["z2_ambiguous"]) or not followed
+            plane["wilson_loops"]["z2_ambiguous"] = bool(flow["z2_ambiguous"])
             plane["z2"] = int(flow["z2"])
             plane["z2_ambiguous"] = ambiguous
             plane["z2_crossings"] = int(flow["z2_crossings"])
@@ -181,8 +237,10 @@ def run_topology(context: WannierStepContext) -> None:
         record.add_output(data_file, f"Wilson loop, k{fixed + 1} = {value:g} (data)", "data")
         plot_wcc(context, name, fixed, value, transverse_values, flow["wcc"], midpoints)
         topology["planes"].append(plane)
+        if converged and not followed:
+            record.warn(WARN_FLOW_UNRESOLVED, flow_warning(plane))
         context.log(
-            f"plane k{fixed + 1}={value}: C={chern_raw:+.4f}"
+            f"plane k{fixed + 1}={value}: C={plane['chern']} (loops {plane['chern_raw']:+.4f})"
             + (f", Z2={plane['z2']}" if midpoints is not None else "")
         )
 

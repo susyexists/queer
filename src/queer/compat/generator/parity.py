@@ -54,7 +54,9 @@ Kramers splittings to 2 τ_E; the DOS, the PDOS and DOS(E_F) to 1e-9 of their
 largest value (eigenvalues crossing a histogram bin edge are allowed only when
 δ_W > 0); Fermi-surface contours to a symmetric Hausdorff distance of
 max(1e-9 |b|, 1e-6) in their stored coordinates; Chern numbers, Z2 indices,
-convergence flags and transverse samplings exactly, Wannier charge centres to 1e-9
+convergence flags and transverse samplings exactly (a Chern number counted by cells
+may differ from one of loops alone where the cells had to shrink to below half the
+spacing of a loop's points, as documented), Wannier charge centres to 1e-9
 after an optimal circular matching per loop; bands-mode Berry maps to 1e-8 of
 their own largest magnitude, the Kubo Chern number to 1e-8 and the quantum weight
 to 1e-6 relative. In fermi mode the points where the maps disagree form the
@@ -117,10 +119,13 @@ from .results import (
     WARN_BAND_DAT_DEVIATION,
     WARN_BAND_DAT_MISSING,
     WARN_CHERN_NOT_INTEGER,
+    WARN_CHERN_UNCONVERGED,
     WARN_DFT_FROZEN_MISMATCH,
     WARN_DIPOLE_SOURCES,
     WARN_DOS_OUTSIDE_GRID,
     WARN_FERMI_OUTSIDE_FROZEN,
+    WARN_FLOW_UNRESOLVED,
+    WARN_KUBO_UNCONVERGED,
     WARN_METRIC_SKIPPED,
     WARN_MODEL_SYMMETRY,
     WARN_PATH_CURVATURE_SKIPPED,
@@ -276,7 +281,7 @@ WARNING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 )
 ENVIRONMENT_WARNINGS = frozenset({WARN_PLOT_SKIPPED})
 # Checks one producer makes and the other may not; what they say about the images is in ``ws_mode``.
-OWN_CHECK_WARNINGS = frozenset({WARN_MODEL_SYMMETRY, WARN_WS_NO_ATOMS})
+OWN_CHECK_WARNINGS = frozenset({WARN_MODEL_SYMMETRY, WARN_WS_NO_ATOMS, WARN_FLOW_UNRESOLVED})
 
 
 @dataclass(frozen=True)
@@ -1449,22 +1454,77 @@ class _Comparison:
         )
         occupied = int((topology_a.get("occupation") or {}).get("n_occ") or 1)
         planes_b = {_plane_key(plane): plane for plane in topology_b.get("planes") or []}
+        corrected = False
         for plane_a in topology_a.get("planes") or []:
             key = _plane_key(plane_a)
-            self.compare_plane(f"topology.plane[k{key[0] + 1}={key[1]:g}]", plane_a, planes_b[key], occupied)
+            name = f"topology.plane[k{key[0] + 1}={key[1]:g}]"
+            self.compare_plane(name, plane_a, planes_b[key], occupied)
+            corrected |= self.compare_counted(
+                f"{name}.chern",
+                plane_a,
+                planes_b[key],
+                ("chern", "converged", "z2_ambiguous"),
+                plane_a.get("loop_points"),
+            )
         indices_a, indices_b = topology_a.get("z2_indices"), topology_b.get("z2_indices")
         if indices_a is None and indices_b is None:
             self.quantity("topology.z2_indices", NOT_APPLICABLE, detail="Z2 not computed")
         else:
             kind = AGREE if indices_a == indices_b else UNEXPLAINED
+            if kind == UNEXPLAINED and corrected and indices_a and indices_b:
+                # A plane whose loops miss curvature has no Z2 in the run that counts by cells.
+                pairs = [
+                    (indices_a.get(key), indices_b.get(key))
+                    for key in {*indices_a, *indices_b} - {"consistent"}
+                ]
+                kind = DOCUMENTED if all(a == b or None in (a, b) for a, b in pairs) else UNEXPLAINED
             self.quantity("topology.z2_indices", kind, detail=f"{indices_a} vs {indices_b}")
+
+    def compare_counted(
+        self,
+        name: str,
+        block_a: Mapping[str, Any],
+        block_b: Mapping[str, Any],
+        keys: Sequence[str],
+        loop_points: Any,
+    ) -> bool:
+        """The reported Chern number (``keys``: the number, its convergence, what follows from them).
+
+        A run that counts by cells (``chern_cells``) sees the curvature that passes between the points
+        of a loop. Its number may differ from one of loops alone where its cells had to shrink, to below
+        half the points' spacing, or where those loops reached none: documented, and True is returned.
+        """
+        unequal = [key for key in keys if block_a.get(key) != block_b.get(key)]
+        detail = ", ".join(f"{key} {block_a.get(key)} vs {block_b.get(key)}" for key in unequal)
+        if not unequal:
+            self.quantity(name, AGREE, detail=f"{keys[0]} {block_a.get(keys[0])}")
+            return False
+        cells = [block.get("chern_cells") for block in (block_a, block_b)]
+        if sum(isinstance(record, Mapping) for record in cells) == 1:
+            counted, loops = (block_a, block_b) if isinstance(cells[0], Mapping) else (block_b, block_a)
+            smallest, largest = (counted["chern_cells"].get(f"{end}_cell") for end in ("smallest", "largest"))
+            points = loop_points
+            numbers = all(
+                isinstance(value, (int, float)) and value > 0 for value in (smallest, largest, points)
+            )
+            finer = numbers and 2.0 * smallest < min(1.0 / points, 1.5 * largest)
+            if counted.get(keys[1]) is True and (finer or loops.get(keys[1]) is False):
+                reason = (
+                    f"cells of 1/{1.0 / smallest:.0f} count what passes between the {points} points of a loop"
+                    if finer
+                    else "the loops alone reached no number"
+                )
+                self.quantity(name, DOCUMENTED, detail=f"{detail}: {reason}")
+                return True
+        self.quantity(name, UNEXPLAINED, detail=detail)
+        return False
 
     def compare_plane(
         self, name: str, plane_a: Mapping[str, Any], plane_b: Mapping[str, Any], occupied: int
     ) -> None:
         keys = ["loop_axis", "transverse_axis", "loop_points", "chern", "converged", "file"]
         keys += [key for key in ("z2", "z2_ambiguous", "z2_crossings") if key in plane_a or key in plane_b]
-        self.exact(f"{name}.invariants", plane_a, plane_b, keys)
+        self.exact(f"{name}.invariants", _loop_verdict(plane_a), _loop_verdict(plane_b), keys)
         points = int(plane_a.get("transverse_points") or 1)
         phase_tol = 2.0 * math.pi * occupied * WCC_TOL
         self.bounded(
@@ -1600,6 +1660,17 @@ class _Comparison:
             )
         for key in ("chern_kubo", "chern_kubo_integer_distance"):
             self.bounded(f"berry.{key}", _max_difference(berry_a.get(key), berry_b.get(key)), CHERN_KUBO_TOL)
+        if "chern_wilson" not in berry_a or "chern_wilson" not in berry_b:
+            self.quantity("berry.chern_wilson", NOT_APPLICABLE, detail="not recorded by both runs")
+        elif self.compare_counted(
+            "berry.chern_wilson",
+            berry_a,
+            berry_b,
+            ("chern_wilson", "chern_wilson_converged", "chern_kubo_converged"),
+            DEFAULT_PARAMS["loop_points"],
+        ):
+            # These warnings hold the Kubo integral against that number.
+            self.producer_warning_codes |= {WARN_KUBO_UNCONVERGED, WARN_CHERN_UNCONVERGED}
         weight_a, weight_b = berry_a.get("quantum_weight"), berry_b.get("quantum_weight")
         if weight_a is None and weight_b is None:
             self.quantity("berry.quantum_weight", NOT_APPLICABLE, detail="quantum metric off")
@@ -2347,6 +2418,12 @@ class _Comparison:
                 },
             }
         )
+
+
+def _loop_verdict(plane: Mapping[str, Any]) -> dict[str, Any]:
+    """A plane's record with the Chern number, convergence and Z2 flag its Wilson loops alone give."""
+    loops = plane.get("wilson_loops")
+    return {**plane, **loops} if isinstance(loops, Mapping) else dict(plane)
 
 
 def _plane_key(plane: Mapping[str, Any]) -> tuple[int, float]:

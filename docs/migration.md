@@ -17,6 +17,14 @@
   and 1.11.0 it came from Wilson loops with a fixed number of points, and next to a gap closing (a gap
   of a few meV) it could be wrong and still be reported as converged. `integral_over_2pi` of the
   curvature map tells: it was right.
+- `QUEER_TOPOLOGY` and `QUEER_BERRY` had the same fault in every release so far, and take their Chern
+  number from `chern_cells` too. Check an earlier result where the smallest direct gap
+  (`isolation_meV`) is a few meV. `planes[].chern` and `converged` are now the cells'; `chern_raw` and
+  the new `wilson_loops` hold what the loops give, and `chern_cells` how far the cells went. A plane
+  whose loops never settled now has a Chern number, and its Z2 is ambiguous. `berry.chern_wilson` and
+  `chern_wilson_raw` are the cells'. New warning `wilson_flow_unresolved`: the Wannier-centre flow
+  misses curvature beside a small gap. The parity comparator documents the difference to a run that
+  has loops alone, and compares BERRY's `chern_wilson`, which it did not.
 - Otherwise the results of a step without these parameters are unchanged.
 
 ## QUEER 1.11.0: a layer's electric field comes with its model

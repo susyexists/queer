@@ -18,11 +18,13 @@
   the nearest integer) or ``fermi_sea_integral_e2_h`` with ``sigma_xy_e2_h`` its
   negative (fermi). Every result states the sign conventions in
   ``berry.conventions`` and the largest |Omega| in Å²;
-- ``bands`` on an isolated set also winds Wilson loops over the plane
-  (adaptively refined, as TOPOLOGY's): ``chern_wilson`` is the integer the
-  Kubo integral must reach, and :func:`~occupation.curvature_checks` says when
-  it has not and which mesh would resolve the curvature peak; ``fermi`` says
-  when one mesh cell carries the integral;
+- ``bands`` on an isolated set also counts the plane's Chern number as TOPOLOGY
+  does, from the Berry phases around cells that shrink where the curvature
+  gathers (``chern_cells``; the driver winds loops across the zone, which a gap
+  of a few meV can mislead): ``chern_wilson`` is the integer the Kubo integral
+  must reach, and :func:`~occupation.curvature_checks` says when it has not and
+  which mesh would resolve the curvature peak; ``fermi`` says when one mesh cell
+  carries the integral;
 - with ``quantum_metric`` in ``bands`` mode, the in-plane trace of the
   finite-basis interband metric gives ``quantum_weight`` and whether it bounds
   |C| within 1e-6; in ``fermi`` mode the metric is skipped with a warning;
@@ -47,7 +49,7 @@ from typing import Any
 import numpy as np
 
 from ...observables.geometry import berry_plane
-from ...observables.topology import plane_kpoints, topology_planes, wilson_plane
+from ...observables.topology import plane_kpoints, topology_planes
 from ...physics.geometry import plane_flux, quantum_weight
 from ...physics.topology import plane_axes
 from . import occupation as filling
@@ -65,6 +67,7 @@ from .results import (
     RunnerError,
     write_json_atomic,
 )
+from .topology import cells_record, plane_chern
 from .wannier_steps import WannierStepContext
 
 BANDS_WITHOUT_OCCUPATION = "occupation='bands' needs a gapped model or occupied_bands"
@@ -92,36 +95,6 @@ def selected_plane(requested: Any, periodic: Sequence[int]) -> tuple[int, float]
 def plane_file_stem(prefix: str, fixed: int, value: float) -> str:
     """``{prefix}_k{c}_{v}`` of a plane, with ``p`` for the decimal point (``berry_k3_0p5``)."""
     return f"{prefix}_k{fixed + 1}_{value:g}".replace(".", "p")
-
-
-def plane_wilson(context: WannierStepContext, fixed: int, value: float, occupied: int) -> dict[str, Any]:
-    """The Wilson-loop winding of the plane for the occupied set, adaptively refined as TOPOLOGY's."""
-    params = context.params
-    loop_points = int(params.driver_value("loop_points", 81))
-    transverse = int(params.driver_value("transverse_points", 61))
-    options = context.parallel(
-        f"Wilson loops, k{fixed + 1}={value:g}",
-        3,
-        (transverse + transverse % 2) * loop_points,
-        chunk=loop_points,
-    )
-    try:
-        flow = wilson_plane(
-            context.model,
-            fixed,
-            value,
-            occupied_bands=occupied,
-            loop_points=loop_points,
-            transverse_points=transverse,
-            max_refinements=int(params.driver_value("max_refinements", 0)),
-            execution=options,
-            refinement="adaptive",
-        )
-    except ValueError as error:
-        raise RunnerError(
-            ERR_NUMERICAL, f"Wilson loops on the plane k{fixed + 1} = {value:g} failed: {error}"
-        ) from error
-    return {"chern": float(flow["chern_raw"]), "converged": bool(flow["converged"])}
 
 
 def plane_curvature(
@@ -202,8 +175,11 @@ def run_berry(context: WannierStepContext) -> None:
     if params.get("quantum_metric") and mode != "bands":
         record.warn(WARN_METRIC_SKIPPED, METRIC_SKIPPED_WARNING)
     berry["omega_cart_max_A2"] = float(np.abs(omega_cart).max())
-    # The Wilson loop's winding is the integer the Kubo integral must reach.
-    wilson = plane_wilson(context, fixed, value, band_set) if band_set is not None and gapped else None
+    # The integer the Kubo integral must reach.
+    counted = plane_chern(context, fixed, value, band_set) if band_set is not None and gapped else None
+    wilson = None
+    if counted is not None:
+        wilson = {"chern": float(counted["chern_raw"]), "converged": bool(counted["converged"])}
     reciprocal = 2.0 * np.pi * np.linalg.inv(np.asarray(context.lattice, dtype=float)).T
     checks, notes = filling.curvature_checks(
         mode,
@@ -215,6 +191,8 @@ def run_berry(context: WannierStepContext) -> None:
         gapped and mode == "fermi",
     )
     berry.update(checks)
+    if counted is not None:
+        berry["chern_cells"] = cells_record(counted)
     for note in notes:
         record.warn(filling.warning_code(note), note)
     trace = None

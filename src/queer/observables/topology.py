@@ -17,14 +17,17 @@ from __future__ import annotations
 import numpy as np
 
 from ..physics.topology import chern_from_phases, plane_axes, steep_midpoints, z2_from_wcc
-from .geometry import wilson_loop
+from .geometry import _loops, wilson_loop
 from .result import ObservableResult
 
 # A plane's winding counts as resolved when every transverse Berry-phase step is
 # below pi/2 and the summed winding lies this close to an integer.
 CHERN_INTEGER_TOL = 0.05
-# A cell that holds more of a flux quantum than this is quartered.
+# A cell that holds more of a flux quantum than this is quartered,
 CELL_FLUX = 0.02
+# and so is one along whose edges a filled state keeps less than this of itself (the smallest singular
+# value of the overlap): a whole quantum in one cell leaves no phase, but turns the states around it.
+CELL_LINK = 0.9
 
 __all__ = [
     "CHERN_INTEGER_TOL",
@@ -117,47 +120,52 @@ def chern_cells(
     occupied_bands: int,
     cells: int = 60,
     max_halvings: int = 20,
+    max_cells: int = 60_000,
     execution=None,
 ) -> ObservableResult:
     """Chern number of the plane k_fixed = value from the Berry flux of cells, small where it gathers.
 
     The flux of a cell is the Berry phase around its four corners. The plane starts in ``cells x
-    cells`` cells and each that holds more than ``CELL_FLUX`` of a quantum is quartered. Around a gap
-    closing the occupied states turn by a whole angle, so a cell that holds one shows it at any size;
-    the quarters settle the sign, which hangs on the gap at the closing itself. A Wilson loop cannot:
-    its points keep their distance, and where that exceeds the spot's width the loops on either side
-    can agree on the wrong sign.
+    cells`` cells, and a cell is quartered when it holds more than ``CELL_FLUX`` of a quantum or when
+    its occupied states turn along an edge (an overlap below ``CELL_LINK``). Around a gap closing they
+    turn by a whole angle, so a cell that holds one shows it at any size; the quarters settle the
+    sign, which hangs on the gap at the closing itself. The phase alone would miss a quadratic
+    touching: its whole quantum is a phase of 2 pi. A Wilson loop cannot follow either: its points
+    keep their distance, and where that exceeds the spot's width the loops on either side can agree on
+    the wrong sign.
 
     Where a quartered cell meets a whole one, the phase of the corner between them is taken off, so
-    ``chern_raw`` is an integer but for rounding. ``converged`` says that no cell is above the limit.
+    ``chern_raw`` is an integer but for rounding. ``converged`` says that no cell is left to quarter:
+    after ``max_halvings`` rounds or ``max_cells`` cells the rest stay as they are.
     """
     a, b = plane_axes(fixed_axis)
     count = _integer(occupied_bands, "occupied_bands", 1)
     start = _integer(cells, "cells", 3)
     halvings = _integer(max_halvings, "max_halvings", 0)
+    most = _integer(max_cells, "max_cells", 1)
     corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
 
     def flux(points):
-        """Berry phase over 2 pi around each closed polygon (polygon, corner, 2) of the plane."""
+        """Berry phase over 2 pi around each closed polygon (polygon, corner, 2), and its smallest overlap."""
         loops = np.full((*points.shape[:2], 3), float(value))
         loops[:, :, [a, b]] = points
-        phases = wilson_loop(model, loops, occupied_bands=count, execution=execution)["berry_phase"]
-        return np.asarray(phases) / (2.0 * np.pi)
+        around = _loops(model, loops, occupied_bands=count, execution=execution)
+        return np.array([item[1] for item in around]) / (2.0 * np.pi), np.array([item[3] for item in around])
 
     lower = np.stack(np.meshgrid(*2 * (np.arange(start) / start,), indexing="ij"), axis=-1).reshape(-1, 2)
     side, total, computed = 1.0 / start, 0.0, 0
     for halving in range(halvings + 1):
         around = lower[:, None] + side * corners
-        held = flux(around)
+        held, links = flux(around)
         computed += len(around)
-        large = np.abs(held) > CELL_FLUX
-        if not large.any() or halving == halvings:
+        large = (np.abs(held) > CELL_FLUX) | (links < CELL_LINK)
+        if not large.any() or halving == halvings or computed + 4 * large.sum() > most:
             break
         total += float(held[~large].sum())
         parents = around[large]
         following = np.roll(parents, -1, axis=1)
         edges = np.stack((parents, 0.5 * (parents + following), following), axis=2)
-        total -= float(flux(edges.reshape(-1, 3, 2)).sum())
+        total -= float(flux(edges.reshape(-1, 3, 2))[0].sum())
         side /= 2.0
         lower = (lower[large][:, None] + side * corners).reshape(-1, 2)
     total += float(held.sum())
@@ -166,6 +174,7 @@ def chern_cells(
         "chern": np.asarray(chern),
         "chern_raw": np.asarray(total),
         "largest_cell_flux": np.asarray(float(np.abs(held).max())),
+        "smallest_link": np.asarray(float(links.min())),
         "converged": np.asarray(bool(not large.any() and abs(total - chern) < CHERN_INTEGER_TOL)),
     }
     return ObservableResult(

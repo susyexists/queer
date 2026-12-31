@@ -736,8 +736,8 @@ def chirality(
     )
 
 
-def wilson_loop(model, kpoints, *, occupied_bands=None, fermi_energy=None, execution=None):
-    """Hybrid centers modulo one from unitarized occupied overlap products."""
+def _loops(model, kpoints, *, occupied_bands=None, fermi_energy=None, execution=None):
+    """Of each closed loop: hybrid centers, Berry phase, occupied rank and the smallest singular value of a link."""
     paths = np.asarray(kpoints, dtype=float)
     if paths.ndim == 2:
         paths = paths[None]
@@ -750,14 +750,17 @@ def wilson_loop(model, kpoints, *, occupied_bands=None, fermi_energy=None, execu
     def at(path):
         first = previous = previous_k = product = None
         count = None
+        smallest = 1.0
 
         def accumulate(k, kp, left, right):
+            nonlocal smallest
             link = _occupied_link(model, k, kp, count, solutions=(left, right))
             if not count:
                 return np.eye(0, dtype=complex)
             u, singular, vh = np.linalg.svd(link)
             if np.min(singular) < 1e-12:
                 raise ValueError("singular Wilson overlap; refine the path")
+            smallest = min(smallest, float(np.min(singular)))
             return u @ vh
 
         for start in range(0, len(path), size):
@@ -785,13 +788,20 @@ def wilson_loop(model, kpoints, *, occupied_bands=None, fermi_energy=None, execu
             np.sort((-np.angle(np.linalg.eigvals(product)) / (2 * np.pi)) % 1),
             -_link_phase(product),
             count,
+            smallest,
         )
 
     results = map_points(model, paths, at, execution)
-    ranks = {item[2] for item in results}
-    if len(ranks) != 1:
+    if len({item[2] for item in results}) != 1:
         raise ValueError("Wilson loops must have a common occupied rank")
-    rank = ranks.pop()
+    return results
+
+
+def wilson_loop(model, kpoints, *, occupied_bands=None, fermi_energy=None, execution=None):
+    """Hybrid centers modulo one from unitarized occupied overlap products."""
+    results = _loops(
+        model, kpoints, occupied_bands=occupied_bands, fermi_energy=fermi_energy, execution=execution
+    )
     return _result(
         {
             "phases": np.asarray([item[0] for item in results]),
@@ -800,7 +810,7 @@ def wilson_loop(model, kpoints, *, occupied_bands=None, fermi_energy=None, execu
         {"phases": ("loop", "occupied_band"), "berry_phase": ("loop",)},
         {"phases": "1", "berry_phase": "radian"},
         "wilson_loop",
-        occupied_bands=rank,
+        occupied_bands=results[0][2],
     )
 
 

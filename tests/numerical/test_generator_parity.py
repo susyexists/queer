@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "numerical"))
 
 from generator_golden_cases import CASES, write_case  # noqa: E402
+from tight_binding_models import moved, qwz  # noqa: E402
+from wannier90_files import Wannier90Job  # noqa: E402
 
 from queer.compat.generator import parity  # noqa: E402
 from queer.compat.generator.estimators import (  # noqa: E402
@@ -229,6 +231,82 @@ def test_a_check_only_one_producer_makes_is_not_a_difference(runs, tmp_path):
     document["warning_codes"] = [parity.WARN_BAND_DAT_DEVIATION]
     write(candidate / QUEER_RESULTS, document)
     assert compare("QUEER_BANDS", reference, candidate)["summary"]["unexplained"] == ["warnings"]
+
+
+def small_gap_run(step, directory, **settings):
+    """A run on a layer whose 0.4 meV gap passes between the points of the driver's loops."""
+    model = moved(qwz(-2.0 + 2e-4, centres=np.array([[0.0, 0.0, 5.0]] * 2)), [0.5 / 81, 0.5 / 62, 0.0])
+    Wannier90Job(model.translations, model.hopping_matrices, model.lattice, model.centres).write(directory)
+    values = {"step_type": step, "fermi_energy": 0.0, "workers": 1, "ws_correction": "off", **settings}
+    write(directory / "queer_params.json", values)
+    assert run(None, directory / "queer_params.json", directory, log=lambda line: None) == 0
+    return directory
+
+
+def test_a_chern_number_the_reference_loops_missed_is_documented(tmp_path):
+    candidate = small_gap_run("QUEER_TOPOLOGY", tmp_path / "candidate")
+    reference = copy(candidate, tmp_path / "reference")
+    document = read(reference / QUEER_RESULTS)
+    (plane,) = document["topology"]["planes"]
+    # What loops alone record: the driver, and QUEER before 1.12.
+    del plane["chern_cells"]
+    plane.update(plane.pop("wilson_loops"))
+    document["warnings"], document["warning_codes"] = (
+        [
+            item
+            for item, code in zip(document[key], document["warning_codes"])
+            if code != parity.WARN_FLOW_UNRESOLVED
+        ]
+        for key in ("warnings", "warning_codes")
+    )
+    write(reference / QUEER_RESULTS, document)
+    report = compare("QUEER_TOPOLOGY", reference, candidate)
+    assert report["verdict"] == PASS_DOCUMENTED, report["summary"]
+    kinds = classes(report)
+    assert kinds["topology.plane[k3=0].chern"] == DOCUMENTED
+    assert kinds["topology.plane[k3=0].invariants"] == kinds["topology.plane[k3=0].wcc"] == AGREE
+    assert compare("QUEER_TOPOLOGY", candidate, reference)["verdict"] == PASS_DOCUMENTED
+    # Loops that wind otherwise are a difference of their own, whatever the cells say.
+    plane["chern"] = 1
+    write(reference / QUEER_RESULTS, document)
+    report = compare("QUEER_TOPOLOGY", reference, candidate)
+    assert report["summary"]["unexplained"] == ["topology.plane[k3=0].invariants"]
+
+
+def test_a_berry_run_is_not_held_to_the_integer_its_reference_missed(tmp_path):
+    candidate = small_gap_run("QUEER_BERRY", tmp_path / "candidate", berry_mesh=12, path_curvature=False)
+    reference = copy(candidate, tmp_path / "reference")
+    document = read(reference / QUEER_RESULTS)
+    berry = document["berry"]
+    assert berry["chern_wilson"] == 1
+    del berry["chern_cells"]
+    berry.update(chern_wilson=0, chern_wilson_raw=0.0, chern_kubo_converged=True)
+    kept = [i for i, code in enumerate(document["warning_codes"]) if code != parity.WARN_KUBO_UNCONVERGED]
+    for key in ("warnings", "warning_codes"):
+        document[key] = [document[key][i] for i in kept]
+    write(reference / QUEER_RESULTS, document)
+    report = compare("QUEER_BERRY", reference, candidate)
+    assert report["verdict"] == PASS_DOCUMENTED, report["summary"]
+    assert classes(report)["berry.chern_wilson"] == DOCUMENTED
+
+
+@pytest.mark.parametrize("family", ["topology", "berry"])
+def test_a_wrong_chern_number_of_a_wide_gap_fails(runs, tmp_path, family):
+    """Cells that never shrank below the loops' spacing explain nothing."""
+    reference, candidate = runs[f"haldane_{family}"]
+    reference, candidate = copy(reference, tmp_path / "reference"), copy(candidate, tmp_path / "candidate")
+    for directory, number in ((reference, None), (candidate, 2)):
+        document = read(directory / QUEER_RESULTS)
+        block = document["topology"]["planes"][0] if family == "topology" else document["berry"]
+        if number is None:
+            del block["chern_cells"]
+        else:
+            block["chern" if family == "topology" else "chern_wilson"] = number
+        write(directory / QUEER_RESULTS, document)
+    report = compare(f"QUEER_{family.upper()}", reference, candidate)
+    assert report["verdict"] == FAIL
+    name = "topology.plane[k3=0].chern" if family == "topology" else "berry.chern_wilson"
+    assert report["summary"]["unexplained"] == [name]
 
 
 def test_a_changed_edge_crossing_count_fails(runs, tmp_path):

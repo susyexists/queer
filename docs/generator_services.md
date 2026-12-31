@@ -341,7 +341,10 @@ n_t doubles, at most `max_refinements` times, reusing the loops already computed
 The points along a loop stay where they are, so next to a gap closing a spot of
 curvature narrower than their step can pass between them with the wrong sign, in a
 plane that counts as resolved. `queer.observables.topology.chern_cells` sums the
-Berry phases around cells and quarters each that holds more than 0.02 of a quantum.
+Berry phases around cells and quarters each that holds more than 0.02 of a quantum
+or along whose edges a filled state keeps less than 0.9 of itself. The second rule is
+for a quadratic touching: its whole quantum in one cell is a phase of 2π, which looks
+like none. The Chern numbers of TOPOLOGY and BERRY come from it.
 `topology_planes` and `trim_points` give the Generator's plane list (the layer
 plane in 2D; k_c = 0, ½ for c = 3, 1, 2 in 3D) and its TRIMs.
 
@@ -627,7 +630,8 @@ A difference removed by one of these rules is classed `agree_after_convention`.
 | Gap, band edges, isolation, Kramers splitting | 2 τ_E; a band edge found at another k-point with an energy within 2 τ_E is a documented tie, and so is the `is_direct` flag it flips when both runs' smallest direct gap equals their gap |
 | DOS, PDOS, DOS(E_F) | 1e-9 of the row's largest value. When δ_W > 0, eigenvalues may cross bin edges: a difference that conserves the states and stays within an L1 budget of 2 (N_bands N_k 2τ_E/ΔE + 1)/N_k is documented |
 | Fermi-surface contours | the same crossing bands; symmetric Hausdorff distance ≤ max(1e-9 \|b\|, 1e-6) in the stored coordinates (1/Å without 2π) |
-| Chern, Z2, convergence, crossings | equal, per plane matched by (fixed axis, value) |
+| Chern, Z2, convergence, crossings of the Wilson loops | equal, per plane matched by (fixed axis, value); a run that counts by cells records what its loops alone give in `wilson_loops` |
+| Reported Chern number and its convergence (TOPOLOGY `chern`, BERRY `chern_wilson`) | equal. Where one run counts by cells and the other by loops alone, a difference is documented if the cells converged and either had to shrink to below half the spacing of a loop's points or the loops reached no number |
 | Wannier charge centres | optimal circular matching ≤ 1e-9 per loop; Berry phases modulo 2π |
 | BERRY, bands mode | each map ≤ 1e-8 max\|X\| of its own quantity; Kubo Chern number ≤ 1e-8; quantum weight ≤ 1e-6 relative |
 | BERRY, fermi mode | the flagged set F holds the points where the maps disagree beyond 1e-8 max\|Ω\|: a level within τ_E of E_F, or an occupied-empty pair at the 1e-6 eV skip threshold, decides such a point. Its size is reported, it must be a minority of the points carrying curvature, and the integral must agree to 1e-8 + Σ_F (\|Ω_Q\| + \|Ω_P\|)/(n² 2π). Each document's integral must equal its own map |
@@ -670,9 +674,21 @@ that many bands below the DFT gap at every DFT k-point whose gap is wider than t
 `validation_warn_meV` and its own gap is open; the gap holding E_F within
 `fermi_tolerance_eV`. Each candidate's band edges and smallest direct gap are refined
 from the sampled mesh by a compass search (`refine_edges`), so `gap_floor_meV` alone
-tells a gap from a touching, and the refined gap isolates the set. TOPOLOGY and BERRY
-wind Wilson loops with adaptive transverse refinement; BERRY reports the winding
-beside the Kubo integral and the mesh that would resolve its curvature peak.
+tells a gap from a touching, and the refined gap isolates the set.
+
+TOPOLOGY and BERRY take the Chern number from `chern_cells`, not from Wilson loops as the
+driver does: beside a gap of a few meV the loops can wind a wrong number of times and look
+resolved. `chern_cells` in the plane's record (in `berry`) says how far the cells went.
+
+- TOPOLOGY: `chern` and `converged` are the cells'. The loops, with adaptive transverse
+  refinement, still give the Wannier-centre flow and Z2; `chern_raw` is their winding and
+  `wilson_loops` their own verdict. Where they do not carry the plane's Chern number, the
+  warning `wilson_flow_unresolved` says so and `z2_ambiguous` is true: raise `loop_points`.
+  Loops that miss curvature on both sides of a time-reversal-invariant plane can still wind
+  0 times, as they should, with a wrong Z2: beside a gap of a few meV repeat a Z2 with more
+  `loop_points`.
+- BERRY: `chern_wilson` is the cells' number, beside the Kubo integral and the mesh that
+  would resolve its curvature peak.
 
 ### The Landau-Zener Hall response (QUEER only)
 
