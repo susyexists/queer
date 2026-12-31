@@ -1,9 +1,12 @@
 # Migration notes
 
-## After QUEER 1.12.1: Python 3.13 only
+## QUEER 1.13.0: Python 3.13 only, faster small solves
 
 - QUEER installs on Python 3.13 and on no other version: `requires-python` is `==3.13.*`. 1.12.1 is the
   last release for Python 3.11, 3.12 and 3.14.
+- Results are those of 1.12.1. A calculation of many small solves, such as `chern_cells` on a model of a
+  few bands, no longer searches the mapped libraries at each of them to limit their threads
+  (`queer.execution.native_thread_limit`). On a two-band model that search was about 80 % of the time.
 
 ## QUEER 1.12.1: Z2 beside a small gap
 
