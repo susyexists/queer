@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ..execution import ExecutionOptions, execution_session
+from ..execution import ExecutionOptions, execution_session, native_thread_limit
 from ..models.evaluation import point_execution
 
 # One task per point costs more to hand out than a small model takes to evaluate. A worker gets
@@ -63,10 +63,8 @@ def map_points(model, points, function, execution=None):
 
 def _run_tasks(function, tasks, options):
     """``function(*task)`` of every task, in order, on the executor of the resolved ``options``."""
-    from threadpoolctl import threadpool_limits
-
     if options.workers == 1:
-        with threadpool_limits(limits=options.native_threads):
+        with native_thread_limit(options.native_threads):
             return [function(*task) for task in tasks]
     from joblib import delayed
 
@@ -77,10 +75,8 @@ def _run_tasks(function, tasks, options):
 def _iterate_tasks(function, tasks, options):
     """``function(*task)`` of every task, yielded in order: a caller that reduces as it goes holds
     at most the executor's dispatched results, never the whole list."""
-    from threadpoolctl import threadpool_limits
-
     if options.workers == 1:
-        with threadpool_limits(limits=options.native_threads):
+        with native_thread_limit(options.native_threads):
             for task in tasks:
                 yield function(*task)
         return

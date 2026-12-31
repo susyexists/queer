@@ -11,7 +11,7 @@ from scipy.linalg import eigh
 from scipy.sparse import csr_matrix
 
 from ..capabilities import CapabilityError
-from ..execution import ExecutionOptions, execution_session
+from ..execution import ExecutionOptions, execution_session, native_thread_limit
 from ..geometry.lattice import reciprocal_lattice, validated_lattice, validated_points
 from ..geometry.paths import KPath, interpolate_path, parse_point_names
 from ..io.openmx import OpenMXData, read_scfout
@@ -430,9 +430,7 @@ class OpenMXModel:
         size = options.bounded_batch_size(192 * self.nbnd**2 + 16 * self.nbnd)
         starts = range(0, len(points), size)
         if options.workers == 1:
-            from threadpoolctl import threadpool_limits
-
-            with threadpool_limits(limits=options.native_threads):
+            with native_thread_limit(options.native_threads):
                 for start in starts:
                     values, vectors, metric = _solve_points(self, points[start : start + size], selected)
                     end = start + values.shape[1]
@@ -464,9 +462,7 @@ class OpenMXModel:
         size = options.bounded_batch_size(192 * self.nbnd**2 + 16 * self.nbnd)
         starts = range(0, len(points), size)
         if options.workers == 1:
-            from threadpoolctl import threadpool_limits
-
-            with threadpool_limits(limits=options.native_threads):
+            with native_thread_limit(options.native_threads):
                 for start in starts:
                     values = _energy_points(self, points[start : start + size], selected)
                     energies[:, start : start + values.shape[1]] = values

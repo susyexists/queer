@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from ..execution import ExecutionOptions, execution_session
+from ..execution import ExecutionOptions, execution_session, native_thread_limit
 from ..geometry.lattice import reciprocal_lattice, validated_lattice, validated_points
 from ..geometry.paths import KPath, named_k_path
 from ..io.structure import read_poscar
@@ -864,9 +864,7 @@ class WannierModel:
             self.max_hermiticity_residual = max(self.max_hermiticity_residual, residual)
 
         if options.workers == 1:
-            from threadpoolctl import threadpool_limits
-
-            with threadpool_limits(limits=options.native_threads):
+            with native_thread_limit(options.native_threads):
                 for start in starts:
                     selected_points = points[start : start + size]
                     if self._line_context is None:
@@ -909,10 +907,8 @@ class WannierModel:
         bytes_per_point = 32 * len(self.translations) + 128 * self.nbnd**2 + 16 * self.nbnd
         batch_size = options.bounded_batch_size(bytes_per_point)
         starts = range(0, len(points), batch_size)
-        from threadpoolctl import threadpool_limits
-
         if options.workers == 1:
-            with threadpool_limits(limits=options.native_threads):
+            with native_thread_limit(options.native_threads):
                 for start in starts:
                     values, residual = _solve_batch(
                         self.translations, self.hopping_matrices, points[start : start + batch_size]

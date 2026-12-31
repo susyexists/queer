@@ -18,7 +18,7 @@ import os
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from ...execution import ExecutionOptions, execution_session
+from ...execution import ExecutionOptions, execution_session, native_thread_limit
 
 # Complex N x N matrices one k-point keeps alive at peak, per stage.
 MATRICES_PER_K: dict[str, int] = {
@@ -265,9 +265,7 @@ def pmap(function: Callable[[Any], Any], items: Iterable[Any], options: Executio
     tasks = list(items)
     resolved = options.resolved()
     if pool_processes(resolved.workers, len(tasks)) == 1:
-        from threadpoolctl import threadpool_limits
-
-        with threadpool_limits(limits=resolved.native_threads):
+        with native_thread_limit(resolved.native_threads):
             return [function(item) for item in tasks]
     from joblib import delayed
 

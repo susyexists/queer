@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -79,6 +80,26 @@ class ExecutionOptions:
 
     def as_dict(self) -> dict:
         return asdict(self)
+
+
+_native_libraries: tuple[tuple[int, str], Any] | None = None
+
+
+def native_thread_limit(threads: int) -> Any:
+    """Context manager: at most ``threads`` BLAS and OpenMP threads, as ``threadpool_limits`` sets.
+
+    ``threadpool_limits`` searches every mapped library on each call, which takes longer than a
+    small eigenproblem. The search is kept until a module is imported: only an import maps another
+    library.
+    """
+    global _native_libraries
+    from threadpoolctl import ThreadpoolController
+
+    loaded = len(sys.modules), next(reversed(sys.modules))
+    found = _native_libraries
+    if found is None or found[0] != loaded:
+        found = _native_libraries = loaded, ThreadpoolController()
+    return found[1].limit(limits=threads)
 
 
 class _ExecutionSession:
